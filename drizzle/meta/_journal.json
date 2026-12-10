@@ -1,0 +1,27 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1796730042483,
+      "tag": "0000_tricky_spacker_dave",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796732473008,
+      "tag": "0001_tan_exiles",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796737347565,
+      "tag": "0002_secret_rocket_racer",
+      "breakpoints": true
+    }
+  ]
+}
