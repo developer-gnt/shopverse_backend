@@ -56,11 +56,18 @@ export class AdminService {
   }
 
   async getActivityLog() {
-    return this.database.db
+    const rows = await this.database.db
       .select()
       .from(activityLogs)
       .orderBy(desc(activityLogs.createdAt))
       .limit(50);
+    return rows.map((r) => ({
+      ...r,
+      category: 'admin',
+      title: r.action,
+      detail: r.target,
+      timestamp: r.createdAt.toISOString(),
+    }));
   }
 
   async getSettings() {
@@ -132,12 +139,18 @@ export class AdminService {
       this.database.db.select().from(returns),
     ]);
 
+    const prevCutoff = new Date(cutoff.getTime() - days * 86400_000);
     const ordersInPeriod = allOrders.filter((o) => o.createdAt >= cutoff);
+    const ordersInPrevPeriod = allOrders.filter(
+      (o) => o.createdAt >= prevCutoff && o.createdAt < cutoff,
+    );
     const paidOrders = allOrders.filter((o) => o.paymentStatus === 'paid');
     const paidInPeriod = ordersInPeriod.filter((o) => o.paymentStatus === 'paid');
+    const paidInPrevPeriod = ordersInPrevPeriod.filter((o) => o.paymentStatus === 'paid');
 
     const totalRevenuePaise = paidOrders.reduce((s, o) => s + o.totalPaise, 0);
     const revenueInPeriodPaise = paidInPeriod.reduce((s, o) => s + o.totalPaise, 0);
+    const revenueInPrevPaise = paidInPrevPeriod.reduce((s, o) => s + o.totalPaise, 0);
     const paidIds = new Set(paidOrders.map((o) => o.id));
     const totalCostPaise = allOrderItems
       .filter((i) => paidIds.has(i.orderId))
@@ -148,6 +161,17 @@ export class AdminService {
     const fulfilledInPeriod = ordersInPeriod.filter((o) =>
       fulfilledStatuses.has(o.fulfillmentStatus),
     ).length;
+    const fulfilledInPrevPeriod = ordersInPrevPeriod.filter((o) =>
+      fulfilledStatuses.has(o.fulfillmentStatus),
+    ).length;
+
+    const newCustomersInPeriod = allCustomers.filter((c) => c.createdAt >= cutoff).length;
+    const newCustomersInPrevPeriod = allCustomers.filter(
+      (c) => c.createdAt >= prevCutoff && c.createdAt < cutoff,
+    ).length;
+
+    const calcDelta = (cur: number, prev: number) =>
+      prev === 0 ? (cur > 0 ? 100 : 0) : Number((((cur - prev) / prev) * 100).toFixed(1));
 
     const attentionCount = paidOrders.filter(
       (o) => o.fulfillmentStatus === 'unfulfilled' || o.fulfillmentStatus === 'processing',
@@ -157,17 +181,17 @@ export class AdminService {
       range,
       totalOrders: allOrders.length,
       ordersInPeriod: ordersInPeriod.length,
-      ordersDeltaPct: 12.4,
+      ordersDeltaPct: calcDelta(ordersInPeriod.length, ordersInPrevPeriod.length),
       totalCustomers: allCustomers.length,
-      newCustomersInPeriod: allCustomers.filter((c) => c.createdAt >= cutoff).length,
-      customersDeltaPct: 8.2,
+      newCustomersInPeriod,
+      customersDeltaPct: calcDelta(newCustomersInPeriod, newCustomersInPrevPeriod),
       ordersFulfilled,
       fulfilledInPeriod,
-      fulfilledDeltaPct: 6.5,
+      fulfilledDeltaPct: calcDelta(fulfilledInPeriod, fulfilledInPrevPeriod),
       totalRevenuePaise,
       revenueInPeriodPaise,
       grossProfitPaise: Math.max(0, totalRevenuePaise - totalCostPaise),
-      revenueDeltaPct: 14.1,
+      revenueDeltaPct: calcDelta(revenueInPeriodPaise, revenueInPrevPaise),
       attentionCount,
       pendingPaymentCount: allOrders.filter((o) => o.paymentStatus === 'pending').length,
       openReturnsCount: openReturns.filter((r) => r.status === 'requested').length,
@@ -175,18 +199,84 @@ export class AdminService {
   }
 
   async getRevenueSeries(granularity = 'monthly') {
-    const allOrders = await this.database.db.select().from(orders);
+    const [allOrders, allItems] = await Promise.all([
+      this.database.db.select().from(orders),
+      this.database.db.select().from(orderItems),
+    ]);
+    const costByOrder = new Map<string, number>();
+    for (const item of allItems) {
+      costByOrder.set(
+        item.orderId,
+        (costByOrder.get(item.orderId) ?? 0) + (item.supplierCostPaise || 0) * item.quantity,
+      );
+    }
     const paid = allOrders.filter((o) => o.paymentStatus === 'paid');
-    const buckets = new Map<string, { revenuePaise: number; paidOrdersCount: number }>();
+    const buckets = new Map<string, { label: string; revenuePaise: number; costPaise: number; paidOrdersCount: number }>();
+
+    const now = new Date();
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const toLocalDateKey = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    const getWeekStart = (d: Date) => {
+      const copy = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+      const day = copy.getDay();
+      const diff = day === 0 ? -6 : 1 - day; // Monday start
+      copy.setDate(copy.getDate() + diff);
+      return copy;
+    };
+
+    const formatBucket = (d: Date): { key: string; label: string } => {
+      if (granularity === 'daily') {
+        const key = toLocalDateKey(d);
+        return { key, label: `${monthNames[d.getMonth()]} ${pad2(d.getDate())}` };
+      }
+      if (granularity === 'weekly') {
+        const ws = getWeekStart(d);
+        const key = toLocalDateKey(ws);
+        return { key, label: `Wk ${monthNames[ws.getMonth()]} ${pad2(ws.getDate())}` };
+      }
+      if (granularity === 'yearly') {
+        const key = String(d.getFullYear());
+        return { key, label: key };
+      }
+      const key = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
+      return { key, label: `${monthNames[d.getMonth()]} ${d.getFullYear()}` };
+    };
+
+    // Pre-seed recent time buckets so the chart always renders a multi-point curve
+    if (granularity === 'daily') {
+      for (let i = 6; i >= 0; i--) {
+        const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+        const { key, label } = formatBucket(d);
+        buckets.set(key, { label, revenuePaise: 0, costPaise: 0, paidOrdersCount: 0 });
+      }
+    } else if (granularity === 'weekly') {
+      const currentWeekStart = getWeekStart(now);
+      for (let i = 5; i >= 0; i--) {
+        const d = new Date(currentWeekStart.getFullYear(), currentWeekStart.getMonth(), currentWeekStart.getDate() - i * 7);
+        const { key, label } = formatBucket(d);
+        buckets.set(key, { label, revenuePaise: 0, costPaise: 0, paidOrdersCount: 0 });
+      }
+    } else if (granularity === 'yearly') {
+      for (let i = 3; i >= 0; i--) {
+        const d = new Date(now.getFullYear() - i, 0, 1);
+        const { key, label } = formatBucket(d);
+        buckets.set(key, { label, revenuePaise: 0, costPaise: 0, paidOrdersCount: 0 });
+      }
+    } else {
+      for (let i = 5; i >= 0; i--) {
+        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+        const { key, label } = formatBucket(d);
+        buckets.set(key, { label, revenuePaise: 0, costPaise: 0, paidOrdersCount: 0 });
+      }
+    }
 
     for (const o of paid) {
-      const d = o.createdAt;
-      const key =
-        granularity === 'daily'
-          ? d.toISOString().slice(0, 10)
-          : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      const cur = buckets.get(key) ?? { revenuePaise: 0, paidOrdersCount: 0 };
+      const d = new Date(o.createdAt);
+      const { key, label } = formatBucket(d);
+      const cur = buckets.get(key) ?? { label, revenuePaise: 0, costPaise: 0, paidOrdersCount: 0 };
       cur.revenuePaise += o.totalPaise;
+      cur.costPaise += costByOrder.get(o.id) ?? 0;
       cur.paidOrdersCount += 1;
       buckets.set(key, cur);
     }
@@ -194,23 +284,18 @@ export class AdminService {
     const series = Array.from(buckets.entries())
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([dateKey, val]) => ({
-        label: dateKey,
+        label: val.label,
         dateKey,
         revenuePaise: val.revenuePaise,
-        profitPaise: Math.round(val.revenuePaise * 0.32),
+        profitPaise: Math.max(0, val.revenuePaise - val.costPaise),
         paidOrdersCount: val.paidOrdersCount,
       }));
-
-    if (series.length === 0) {
-      const key = new Date().toISOString().slice(0, 7);
-      series.push({ label: key, dateKey: key, revenuePaise: 0, profitPaise: 0, paidOrdersCount: 0 });
-    }
 
     return { granularity, series };
   }
 
   async getCustomerInsights(range = '30d') {
-    const days = range === '7d' ? 7 : range === '90d' ? 90 : 30;
+    const days = range === '7d' ? 7 : range === '90d' ? 90 : range === '1y' ? 365 : 30;
     const cutoff = new Date(Date.now() - days * 86400_000);
     const [allCustomers, allOrders] = await Promise.all([
       this.database.db.select().from(users).where(eq(users.role, 'customer')),
@@ -223,12 +308,15 @@ export class AdminService {
     }
 
     const returningCustomers = allCustomers.filter((c) => (orderCountByUser.get(c.id) ?? 0) > 1).length;
-    const newCustomers = allCustomers.filter((c) => c.createdAt >= cutoff).length;
+    const newCustomers = allCustomers.filter(
+      (c) => (orderCountByUser.get(c.id) ?? 0) <= 1 && c.createdAt >= cutoff,
+    ).length;
+    const earlierSignups = allCustomers.length - returningCustomers - newCustomers;
     return {
       totalRegistered: allCustomers.length,
       newCustomers,
       returningCustomers,
-      prospectCustomers: allCustomers.filter((c) => (orderCountByUser.get(c.id) ?? 0) === 0).length,
+      prospectCustomers: earlierSignups,
     };
   }
 

@@ -28,13 +28,19 @@ export class CartService {
 
   async mergeUserCart(userId: string, guestItems: CartItemInput[]) {
     for (const item of guestItems) {
-      if (!item.productId || !item.variantName || item.quantity <= 0) continue;
+      const qty = Number(item.quantity);
+      if (!item.productId || !item.variantName || !Number.isInteger(qty) || qty <= 0) continue;
       const [prod] = await this.database.db
-        .select({ id: products.id })
+        .select({
+          id: products.id,
+          inStock: products.inStock,
+          isActive: products.isActive,
+          isArchived: products.isArchived,
+        })
         .from(products)
         .where(eq(products.id, item.productId))
         .limit(1);
-      if (!prod) continue;
+      if (!prod || !prod.isActive || prod.isArchived || !prod.inStock) continue;
 
       const [existing] = await this.database.db
         .select()
@@ -51,14 +57,14 @@ export class CartService {
       if (existing) {
         await this.database.db
           .update(cartItems)
-          .set({ quantity: Math.min(99, existing.quantity + item.quantity), updatedAt: new Date() })
+          .set({ quantity: Math.min(99, existing.quantity + qty), updatedAt: new Date() })
           .where(eq(cartItems.id, existing.id));
       } else {
         await this.database.db.insert(cartItems).values({
           userId,
           productId: item.productId,
           variantName: item.variantName,
-          quantity: Math.min(99, item.quantity),
+          quantity: Math.min(99, qty),
         });
       }
     }
@@ -66,17 +72,26 @@ export class CartService {
   }
 
   async setUserCartItem(userId: string, input: CartItemInput) {
-    if (!input.productId || !input.variantName) {
+    const qty = Number(input.quantity);
+    if (!input.productId || !input.variantName || !Number.isInteger(qty)) {
       throw new BadRequestException('Invalid cart item');
     }
-    if (input.quantity > 0) {
+    if (qty > 0) {
       const [prod] = await this.database.db
-        .select({ id: products.id })
+        .select({
+          id: products.id,
+          inStock: products.inStock,
+          isActive: products.isActive,
+          isArchived: products.isArchived,
+        })
         .from(products)
         .where(eq(products.id, input.productId))
         .limit(1);
-      if (!prod) {
+      if (!prod || !prod.isActive || prod.isArchived) {
         throw new NotFoundException('Product not found');
+      }
+      if (!prod.inStock) {
+        throw new BadRequestException('Product is currently out of stock');
       }
     }
 
@@ -92,21 +107,21 @@ export class CartService {
       )
       .limit(1);
 
-    if (input.quantity <= 0) {
+    if (qty <= 0) {
       if (existing) {
         await this.database.db.delete(cartItems).where(eq(cartItems.id, existing.id));
       }
     } else if (existing) {
       await this.database.db
         .update(cartItems)
-        .set({ quantity: Math.min(99, input.quantity), updatedAt: new Date() })
+        .set({ quantity: Math.min(99, qty), updatedAt: new Date() })
         .where(eq(cartItems.id, existing.id));
     } else {
       await this.database.db.insert(cartItems).values({
         userId,
         productId: input.productId,
         variantName: input.variantName,
-        quantity: Math.min(99, input.quantity),
+        quantity: Math.min(99, qty),
       });
     }
 
@@ -127,7 +142,11 @@ export class CartService {
     if (!promo || !promo.active) {
       throw new NotFoundException('Invalid or inactive promo code');
     }
-    if (promo.endsAt && promo.endsAt < new Date()) {
+    const now = new Date();
+    if (promo.startsAt > now) {
+      throw new BadRequestException('This promo code is not active yet');
+    }
+    if (promo.endsAt && promo.endsAt < now) {
       throw new BadRequestException('This promo code has expired');
     }
     if (promo.usageLimit !== null && promo.usedCount >= promo.usageLimit) {
@@ -169,6 +188,12 @@ export class CartService {
     if (!input.fullName || !input.phone || !input.address || !input.city || !input.state || !input.pincode) {
       throw new BadRequestException('All address fields are required');
     }
+    if (!/^(\+91[\s-]?)?[6-9]\d{9}$/.test(input.phone.trim())) {
+      throw new BadRequestException('Enter a valid 10-digit Indian phone number');
+    }
+    if (!/^\d{6}$/.test(input.pincode.trim())) {
+      throw new BadRequestException('Enter a valid 6-digit pincode');
+    }
     const [created] = await this.database.db
       .insert(savedAddresses)
       .values({
@@ -185,6 +210,59 @@ export class CartService {
     return created;
   }
 
+  async updateAddress(
+    userId: string,
+    addressId: string,
+    input: {
+      fullName?: string;
+      phone?: string;
+      address?: string;
+      city?: string;
+      state?: string;
+      pincode?: string;
+    },
+  ) {
+    const [existing] = await this.database.db
+      .select()
+      .from(savedAddresses)
+      .where(and(eq(savedAddresses.id, addressId), eq(savedAddresses.userId, userId)))
+      .limit(1);
+    if (!existing) throw new NotFoundException('Address not found');
+
+    const [updated] = await this.database.db
+      .update(savedAddresses)
+      .set({
+        fullName: input.fullName?.trim() || existing.fullName,
+        phone: input.phone?.trim() || existing.phone,
+        address: input.address?.trim() || existing.address,
+        city: input.city?.trim() || existing.city,
+        state: input.state?.trim() || existing.state,
+        pincode: input.pincode?.trim() || existing.pincode,
+      })
+      .where(and(eq(savedAddresses.id, addressId), eq(savedAddresses.userId, userId)))
+      .returning();
+    return updated;
+  }
+
+  async deleteAddress(userId: string, addressId: string) {
+    const deleted = await this.database.db
+      .delete(savedAddresses)
+      .where(and(eq(savedAddresses.id, addressId), eq(savedAddresses.userId, userId)))
+      .returning({ id: savedAddresses.id });
+    if (deleted.length === 0) throw new NotFoundException('Address not found');
+    return { ok: true };
+  }
+
+  async setDefaultAddress(userId: string, addressId: string) {
+    const [updated] = await this.database.db
+      .update(savedAddresses)
+      .set({ createdAt: new Date() })
+      .where(and(eq(savedAddresses.id, addressId), eq(savedAddresses.userId, userId)))
+      .returning();
+    if (!updated) throw new NotFoundException('Address not found');
+    return updated;
+  }
+
   async getWishlist(userId: string): Promise<string[]> {
     const rows = await this.database.db
       .select({ productId: wishlistItems.productId })
@@ -195,6 +273,14 @@ export class CartService {
 
   async addWishlistItem(userId: string, productId?: string): Promise<string[]> {
     if (!productId) throw new BadRequestException('productId is required');
+    const [prod] = await this.database.db
+      .select({ id: products.id, isActive: products.isActive, isArchived: products.isArchived })
+      .from(products)
+      .where(eq(products.id, productId))
+      .limit(1);
+    if (!prod || !prod.isActive || prod.isArchived) {
+      throw new NotFoundException('Product not found');
+    }
     const [existing] = await this.database.db
       .select({ id: wishlistItems.id })
       .from(wishlistItems)

@@ -1,5 +1,6 @@
 import {
   boolean,
+  index,
   integer,
   jsonb,
   pgTable,
@@ -104,7 +105,10 @@ export const productVariants = pgTable('product_variants', {
   outOfStockSince: timestamp('out_of_stock_since'),
   imageUrl: text('image_url').notNull().default(''),
   lastAvailabilityUpdate: timestamp('last_availability_update').defaultNow().notNull(),
-});
+}, (t) => [
+  index('product_variants_product_id_idx').on(t.productId),
+  index('product_variants_sku_idx').on(t.sku),
+]);
 
 export const productReviews = pgTable('product_reviews', {
   id: serial('id').primaryKey(),
@@ -120,7 +124,9 @@ export const productReviews = pgTable('product_reviews', {
   status: text('status').notNull().default('published'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+}, (t) => [
+  index('product_reviews_product_id_idx').on(t.productId),
+]);
 
 export const cartItems = pgTable('cart_items', {
   id: serial('id').primaryKey(),
@@ -129,14 +135,18 @@ export const cartItems = pgTable('cart_items', {
   variantName: text('variant_name').notNull(),
   quantity: integer('quantity').notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+}, (t) => [
+  index('cart_items_user_id_idx').on(t.userId),
+]);
 
 export const wishlistItems = pgTable('wishlist_items', {
   id: serial('id').primaryKey(),
   userId: text('user_id').notNull(),
   productId: text('product_id').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+}, (t) => [
+  index('wishlist_items_user_id_idx').on(t.userId),
+]);
 
 export const savedAddresses = pgTable('saved_addresses', {
   id: text('id').primaryKey(),
@@ -148,7 +158,9 @@ export const savedAddresses = pgTable('saved_addresses', {
   state: text('state').notNull(),
   pincode: text('pincode').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+}, (t) => [
+  index('saved_addresses_user_id_idx').on(t.userId),
+]);
 
 export const promoCodes = pgTable('promo_codes', {
   id: text('id').primaryKey(),
@@ -204,7 +216,10 @@ export const orders = pgTable('orders', {
     .default([]),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+}, (t) => [
+  index('orders_user_id_idx').on(t.userId),
+  index('orders_razorpay_order_id_idx').on(t.razorpayOrderId),
+]);
 
 export const orderItems = pgTable('order_items', {
   id: serial('id').primaryKey(),
@@ -223,7 +238,9 @@ export const orderItems = pgTable('order_items', {
   unitPricePaise: integer('unit_price_paise').notNull(),
   supplierCostPaise: integer('supplier_cost_paise').notNull().default(0),
   gstRatePct: real('gst_rate_pct').notNull().default(18),
-});
+}, (t) => [
+  index('order_items_order_id_idx').on(t.orderId),
+]);
 
 export const webhookEvents = pgTable('webhook_events', {
   eventId: text('event_id').primaryKey(),
@@ -303,7 +320,9 @@ export const stockMovements = pgTable('stock_movements', {
   reason: text('reason').notNull(),
   updatedBy: text('updated_by').notNull().default('Admin'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+}, (t) => [
+  index('stock_movements_variant_id_idx').on(t.variantId),
+]);
 
 export const shippingZones = pgTable('shipping_zones', {
   id: text('id').primaryKey(),
@@ -383,3 +402,22 @@ export const activityLogs = pgTable('activity_logs', {
   target: text('target').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+export const complaints = pgTable('complaints', {
+  id: text('id').primaryKey(),
+  ticketNumber: text('ticket_number').notNull().unique(),
+  customerName: text('customer_name').notNull(),
+  customerEmail: text('customer_email').notNull(),
+  orderNumber: text('order_number'),
+  category: text('category').notNull().default('General Inquiry'),
+  subject: text('subject').notNull(),
+  message: text('message').notNull(),
+  status: text('status').notNull().default('open'),
+  priority: text('priority').notNull().default('medium'),
+  adminNotes: text('admin_notes'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  index('complaints_status_idx').on(t.status),
+  index('complaints_created_at_idx').on(t.createdAt),
+]);

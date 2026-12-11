@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service.js';
 import { cartItems, orders, webhookEvents } from '../database/schema/index.js';
@@ -16,6 +16,7 @@ export class PaymentsService {
       provider: 'razorpay',
       razorpayKeyId: isConfigured ? keyId : 'rzp_test_preview',
       mode: isConfigured ? 'live_or_test_key' : 'preview_simulation',
+      razorpayMode: isConfigured ? 'live' : 'preview',
     };
   }
 
@@ -25,70 +26,137 @@ export class PaymentsService {
     eventIdHeader: string | undefined,
     payload: {
       event?: string;
-      payload?: { payment?: { entity?: { id?: string; order_id?: string } } };
+      payload?: {
+        payment?: {
+          entity?: {
+            id?: string;
+            order_id?: string;
+            amount?: number;
+            currency?: string;
+          };
+        };
+      };
     },
   ) {
     const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET?.trim();
-    if (webhookSecret && signatureHeader) {
+    const { mode } = this.getPaymentConfig();
+
+    if (mode === 'live_or_test_key' || webhookSecret) {
+      if (!webhookSecret || !signatureHeader) {
+        throw new UnauthorizedException('Missing Razorpay webhook signature or secret');
+      }
       const expected = crypto
         .createHmac('sha256', webhookSecret)
         .update(rawBody)
         .digest('hex');
-      if (expected !== signatureHeader) {
-        throw new BadRequestException('Invalid Razorpay webhook signature');
+      const expectedBuf = Buffer.from(expected, 'utf8');
+      const actualBuf = Buffer.from(signatureHeader.trim(), 'utf8');
+      if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+        throw new UnauthorizedException('Invalid Razorpay webhook signature');
       }
     }
 
-    const eventId = eventIdHeader || `evt_${crypto.randomUUID().slice(0, 12)}`;
-    const [already] = await this.database.db
-      .select()
-      .from(webhookEvents)
-      .where(eq(webhookEvents.eventId, eventId))
-      .limit(1);
+    const eventType = payload.event || '';
+    const paymentEntity = payload.payload?.payment?.entity;
+    const razorpayOrderId = paymentEntity?.order_id;
+    const razorpayPaymentId = paymentEntity?.id;
 
-    if (already) {
-      return { status: 'duplicate_ignored' };
-    }
-
-    const razorpayOrderId = payload.payload?.payment?.entity?.order_id;
-    const razorpayPaymentId = payload.payload?.payment?.entity?.id;
     if (!razorpayOrderId || !razorpayPaymentId) {
       return { status: 'ignored_event' };
     }
 
-    const [existingOrder] = await this.database.db
-      .select()
-      .from(orders)
-      .where(eq(orders.razorpayOrderId, razorpayOrderId))
-      .limit(1);
-
-    if (!existingOrder) {
-      return { status: 'order_not_found' };
+    if (eventType !== 'payment.captured' && eventType !== 'order.paid' && eventType !== 'payment.failed') {
+      return { status: 'ignored_event', event: eventType };
     }
 
-    await this.database.db.insert(webhookEvents).values({
-      eventId,
-      eventType: payload.event || 'payment.captured',
-      razorpayOrderId,
+    const eventId =
+      eventIdHeader?.trim() ||
+      `evt_${crypto.createHash('sha256').update(`${eventType}:${razorpayOrderId}:${razorpayPaymentId}`).digest('hex').slice(0, 24)}`;
+
+    return this.database.db.transaction(async (tx) => {
+      const inserted = await tx
+        .insert(webhookEvents)
+        .values({
+          eventId,
+          eventType,
+          razorpayOrderId,
+        })
+        .onConflictDoNothing()
+        .returning({ eventId: webhookEvents.eventId });
+
+      if (inserted.length === 0) {
+        return { status: 'duplicate_ignored' };
+      }
+
+      const [existingOrder] = await tx
+        .select()
+        .from(orders)
+        .where(eq(orders.razorpayOrderId, razorpayOrderId))
+        .limit(1);
+
+      if (!existingOrder) {
+        return { status: 'order_not_found' };
+      }
+
+      if (eventType === 'payment.failed') {
+        if (existingOrder.paymentStatus !== 'paid') {
+          await tx
+            .update(orders)
+            .set({
+              paymentStatus: 'failed',
+              razorpayPaymentId,
+              timeline: [
+                ...(existingOrder.timeline ?? []),
+                {
+                  id: `tl_${crypto.randomUUID().slice(0, 8)}`,
+                  status: 'payment_failed',
+                  note: 'Razorpay reported payment failure',
+                  actorName: 'Razorpay Webhook',
+                  createdAt: new Date().toISOString(),
+                },
+              ],
+              updatedAt: new Date(),
+            })
+            .where(eq(orders.id, existingOrder.id));
+        }
+        return { status: 'processed_failure', orderId: existingOrder.id };
+      }
+
+      if (paymentEntity?.amount !== undefined && Number(paymentEntity.amount) !== existingOrder.totalPaise) {
+        throw new BadRequestException('Payment amount mismatch');
+      }
+      if (paymentEntity?.currency && paymentEntity.currency.toUpperCase() !== 'INR') {
+        throw new BadRequestException('Payment currency mismatch');
+      }
+
+      await tx
+        .update(orders)
+        .set({
+          paymentStatus: 'paid',
+          fulfillmentStatus:
+            existingOrder.fulfillmentStatus === 'awaiting_payment'
+              ? 'processing'
+              : existingOrder.fulfillmentStatus,
+          razorpayPaymentId,
+          timeline: [
+            ...(existingOrder.timeline ?? []),
+            {
+              id: `tl_${crypto.randomUUID().slice(0, 8)}`,
+              status: 'paid',
+              note: `Payment captured (${razorpayPaymentId})`,
+              actorName: 'Razorpay Webhook',
+              createdAt: new Date().toISOString(),
+            },
+          ],
+          updatedAt: new Date(),
+        })
+        .where(eq(orders.id, existingOrder.id));
+
+      if (existingOrder.userId) {
+        await tx.delete(cartItems).where(eq(cartItems.userId, existingOrder.userId));
+      }
+
+      return { status: 'processed', orderId: existingOrder.id };
     });
-
-    await this.database.db
-      .update(orders)
-      .set({
-        paymentStatus: 'paid',
-        fulfillmentStatus:
-          existingOrder.fulfillmentStatus === 'awaiting_payment'
-            ? 'processing'
-            : existingOrder.fulfillmentStatus,
-        razorpayPaymentId,
-        updatedAt: new Date(),
-      })
-      .where(eq(orders.id, existingOrder.id));
-
-    if (existingOrder.userId) {
-      await this.database.db.delete(cartItems).where(eq(cartItems.userId, existingOrder.userId));
-    }
-
-    return { status: 'processed', orderId: existingOrder.id };
   }
 }

@@ -16,6 +16,7 @@ import { PromotionsModule } from './promotions/promotions.module.js';
 import { ReturnsModule } from './returns/returns.module.js';
 import { ReviewsModule } from './reviews/reviews.module.js';
 import { SuppliersModule } from './suppliers/suppliers.module.js';
+import { SupportModule } from './support/support.module.js';
 import { UsersModule } from './users/users.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
@@ -41,6 +42,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     PromotionsModule,
     ReviewsModule,
     ReturnsModule,
+    SupportModule,
     AdminModule,
   ],
   controllers: [AppController],

@@ -24,7 +24,12 @@ export class AdminCatalogService {
     private readonly adminService: AdminService,
   ) {}
 
-  async listProducts(query: { status?: string; search?: string; categoryId?: string }) {
+  async listProducts(query: {
+    status?: string;
+    search?: string;
+    categoryId?: string;
+    availability?: string;
+  }) {
     const [allProducts, allVariants, allCategories] = await Promise.all([
       this.database.db.select().from(products).orderBy(desc(products.createdAt)),
       this.database.db.select().from(productVariants),
@@ -75,8 +80,17 @@ export class AdminCatalogService {
 
     const allMapped = mapped;
     if (query.status === 'active') mapped = mapped.filter((p) => p.isActive && !p.isArchived);
+    if (query.status === 'inactive') mapped = mapped.filter((p) => !p.isActive && !p.isArchived);
     if (query.status === 'archived') mapped = mapped.filter((p) => p.isArchived);
-    if (query.categoryId) mapped = mapped.filter((p) => p.categoryId === query.categoryId);
+    if (query.categoryId && query.categoryId !== 'all') {
+      mapped = mapped.filter((p) => p.categoryId === query.categoryId);
+    }
+    if (query.availability === 'available') {
+      mapped = mapped.filter((p) => p.variants.some((v) => v.isAvailable && v.stockQuantity > 0));
+    }
+    if (query.availability === 'out_of_stock') {
+      mapped = mapped.filter((p) => p.variants.every((v) => !v.isAvailable || v.stockQuantity <= 0));
+    }
     if (query.search?.trim()) {
       const term = query.search.trim().toLowerCase();
       mapped = mapped.filter(
@@ -116,7 +130,9 @@ export class AdminCatalogService {
     const cat =
       allCats.find((c) => c.id === input.categoryId || c.slug === input.categorySlug) ?? allCats[0];
 
-    const baseSlug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+    const rawSlugSource =
+      typeof input.slug === 'string' && input.slug.trim() ? input.slug.trim() : title;
+    const baseSlug = rawSlugSource.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
     const [existingSlug] = await this.database.db
       .select({ id: products.id })
       .from(products)
@@ -133,9 +149,9 @@ export class AdminCatalogService {
     const pricePaise = Number(input.pricePaise ?? firstVar?.sellingPricePaise ?? 99900);
     const mrpPaise = Number(input.mrpPaise ?? firstVar?.mrpPaise ?? pricePaise);
     const images = Array.isArray(input.images)
-      ? (input.images as string[])
-      : typeof input.imageSrc === 'string'
-        ? [input.imageSrc]
+      ? (input.images as string[]).filter((s) => typeof s === 'string' && s.trim().length > 0)
+      : typeof input.imageSrc === 'string' && input.imageSrc.trim()
+        ? [input.imageSrc.trim()]
         : [];
 
     const [created] = await this.database.db
@@ -148,7 +164,7 @@ export class AdminCatalogService {
         categoryId: cat?.id ?? String(input.categoryId ?? ''),
         categorySlug: cat?.slug ?? String(input.categorySlug ?? 'electronics'),
         categoryName: cat?.name ?? 'General',
-        subcategory: String(input.subcategory ?? 'General'),
+        subcategory: String(input.subcategory ?? (cat?.parentId ? cat.name : 'General')),
         brand: String(input.brand ?? 'ShopVerse'),
         pricePaise,
         mrpPaise,
@@ -208,13 +224,43 @@ export class AdminCatalogService {
       .limit(1);
     if (!existing) throw new NotFoundException('Product not found');
 
-    const images = Array.isArray(patch.images) ? (patch.images as string[]) : existing.images;
+    const images = Array.isArray(patch.images)
+      ? (patch.images as string[]).filter((s) => typeof s === 'string' && s.trim().length > 0)
+      : existing.images;
+
+    let nextCategoryId = existing.categoryId;
+    let nextCategorySlug = existing.categorySlug;
+    let nextCategoryName = existing.categoryName;
+    let nextSubcategory = typeof patch.subcategory === 'string' ? patch.subcategory : existing.subcategory;
+
+    if (typeof patch.categoryId === 'string' && patch.categoryId.trim()) {
+      const [cat] = await this.database.db
+        .select()
+        .from(categories)
+        .where(eq(categories.id, patch.categoryId.trim()))
+        .limit(1);
+      if (cat) {
+        nextCategoryId = cat.id;
+        nextCategorySlug = cat.slug;
+        nextCategoryName = cat.name;
+        if (cat.parentId && typeof patch.subcategory !== 'string') {
+          nextSubcategory = cat.name;
+        }
+      }
+    }
+
     await this.database.db
       .update(products)
       .set({
         title: typeof patch.title === 'string' ? patch.title : existing.title,
+        slug: typeof patch.slug === 'string' && patch.slug.trim() ? patch.slug.trim() : existing.slug,
         subtitle: typeof patch.subtitle === 'string' ? patch.subtitle : existing.subtitle,
         description: typeof patch.description === 'string' ? patch.description : existing.description,
+        categoryId: nextCategoryId,
+        categorySlug: nextCategorySlug,
+        categoryName: nextCategoryName,
+        subcategory: nextSubcategory,
+        brand: typeof patch.brand === 'string' ? patch.brand : existing.brand,
         pricePaise: typeof patch.pricePaise === 'number' ? patch.pricePaise : existing.pricePaise,
         mrpPaise: typeof patch.mrpPaise === 'number' ? patch.mrpPaise : existing.mrpPaise,
         gstRatePct: typeof patch.gstRatePct === 'number' ? patch.gstRatePct : existing.gstRatePct,
@@ -262,7 +308,7 @@ export class AdminCatalogService {
     return { ok: true };
   }
 
-  async listCategories(query: { search?: string; status?: string }) {
+  async listCategories(query: { search?: string; status?: string; type?: string }) {
     const [rows, allProducts] = await Promise.all([
       this.database.db.select().from(categories),
       this.database.db.select().from(products),
@@ -273,29 +319,47 @@ export class AdminCatalogService {
       prodCountByCat.set(key, (prodCountByCat.get(key) ?? 0) + 1);
       prodCountByCat.set(p.categorySlug, (prodCountByCat.get(p.categorySlug) ?? 0) + 1);
     }
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const subCountByParent = new Map<string, number>();
+    for (const r of rows) {
+      if (r.parentId) {
+        subCountByParent.set(r.parentId, (subCountByParent.get(r.parentId) ?? 0) + 1);
+      }
+    }
     const allMapped = rows
       .sort((a, b) => a.sortOrder - b.sortOrder)
-      .map((c) => ({
-        id: c.id,
-        name: c.name,
-        slug: c.slug,
-        description: c.description || c.descriptor,
-        imageUrl: c.imageSrc || '',
-        sortOrder: c.sortOrder,
-        parentId: c.parentId,
-        isActive: c.isActive,
-        productCount: prodCountByCat.get(c.id) ?? prodCountByCat.get(c.slug) ?? c.productCount,
-        createdAt: c.createdAt.toISOString(),
-        updatedAt: c.updatedAt.toISOString(),
-      }));
+      .map((c) => {
+        const parent = c.parentId ? byId.get(c.parentId) : undefined;
+        return {
+          id: c.id,
+          name: c.name,
+          slug: c.slug,
+          description: c.description || c.descriptor,
+          imageUrl: c.imageSrc || '',
+          sortOrder: c.sortOrder,
+          parentId: c.parentId || null,
+          parentName: parent?.name ?? null,
+          parentSlug: parent?.slug ?? null,
+          subcategoryCount: subCountByParent.get(c.id) ?? 0,
+          isActive: c.isActive,
+          productCount: prodCountByCat.get(c.id) ?? prodCountByCat.get(c.slug) ?? c.productCount,
+          createdAt: c.createdAt.toISOString(),
+          updatedAt: c.updatedAt.toISOString(),
+        };
+      });
 
     let mapped = allMapped;
+    if (query.type === 'parent') mapped = mapped.filter((c) => !c.parentId);
+    if (query.type === 'subcategory') mapped = mapped.filter((c) => Boolean(c.parentId));
     if (query.status === 'active') mapped = mapped.filter((c) => c.isActive);
     if (query.status === 'inactive') mapped = mapped.filter((c) => !c.isActive);
     if (query.search?.trim()) {
       const term = query.search.trim().toLowerCase();
       mapped = mapped.filter(
-        (c) => c.name.toLowerCase().includes(term) || c.slug.toLowerCase().includes(term),
+        (c) =>
+          c.name.toLowerCase().includes(term) ||
+          c.slug.toLowerCase().includes(term) ||
+          (c.parentName && c.parentName.toLowerCase().includes(term)),
       );
     }
     return {
@@ -332,8 +396,8 @@ export class AdminCatalogService {
         name,
         descriptor,
         description: descriptor,
-        imageSrc: typeof input.imageUrl === 'string' ? input.imageUrl : null,
-        parentId: typeof input.parentId === 'string' ? input.parentId : null,
+        imageSrc: typeof input.imageUrl === 'string' && input.imageUrl.trim() ? input.imageUrl.trim() : null,
+        parentId: typeof input.parentId === 'string' && input.parentId.trim() ? input.parentId.trim() : null,
         isActive: input.isActive !== false,
       })
       .returning();
@@ -361,6 +425,12 @@ export class AdminCatalogService {
         description: typeof patch.description === 'string' ? patch.description : existing.description,
         descriptor: typeof patch.description === 'string' ? patch.description : existing.descriptor,
         imageSrc: typeof patch.imageUrl === 'string' ? patch.imageUrl : existing.imageSrc,
+        parentId:
+          patch.parentId !== undefined
+            ? typeof patch.parentId === 'string' && patch.parentId.trim()
+              ? patch.parentId.trim()
+              : null
+            : existing.parentId,
         isActive: typeof patch.isActive === 'boolean' ? patch.isActive : existing.isActive,
         updatedAt: new Date(),
       })
@@ -385,13 +455,20 @@ export class AdminCatalogService {
     return { ok: true };
   }
 
-  async listInventory() {
+  async listInventory(filters: {
+    stockStatus?: string;
+    categoryId?: string;
+    supplierId?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    search?: string;
+  } = {}) {
     const [allVariants, allProducts] = await Promise.all([
       this.database.db.select().from(productVariants),
       this.database.db.select().from(products),
     ]);
     const prodMap = new Map(allProducts.map((p) => [p.id, p]));
-    const items = allVariants.map((v) => {
+    const allItems = allVariants.map((v) => {
       const p = prodMap.get(v.productId);
       const stockStatus =
         !v.isAvailable || v.stockQuantity <= 0
@@ -402,22 +479,57 @@ export class AdminCatalogService {
       return {
         ...v,
         productTitle: p?.title || v.sku,
+        categoryId: p?.categoryId || null,
         categoryName: p?.categoryName || 'General',
+        thumbnailUrl: p?.imageSrc || null,
         stockStatus,
         leadTimeDays: 3,
       };
     });
+
+    const q = filters.search?.trim().toLowerCase() || '';
+    const fromTime = filters.dateFrom ? new Date(filters.dateFrom).getTime() : null;
+    const toTime = filters.dateTo ? new Date(filters.dateTo).getTime() + 86_400_000 - 1 : null;
+
+    const filteredItems = allItems.filter((item) => {
+      if (filters.stockStatus && filters.stockStatus !== 'all' && item.stockStatus !== filters.stockStatus) {
+        return false;
+      }
+      if (filters.categoryId && filters.categoryId !== 'all' && item.categoryId !== filters.categoryId) {
+        return false;
+      }
+      if (filters.supplierId && filters.supplierId !== 'all' && item.supplierId !== filters.supplierId) {
+        return false;
+      }
+      if (fromTime !== null && !Number.isNaN(fromTime)) {
+        const updatedTime = new Date(item.lastAvailabilityUpdate).getTime();
+        if (updatedTime < fromTime) return false;
+      }
+      if (toTime !== null && !Number.isNaN(toTime)) {
+        const updatedTime = new Date(item.lastAvailabilityUpdate).getTime();
+        if (updatedTime > toTime) return false;
+      }
+      if (q) {
+        const hay = `${item.productTitle} ${item.sku} ${item.supplierSku} ${item.supplierName} ${item.categoryName}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const distinctSuppliers = new Set(allItems.map((i) => i.supplierName?.trim()).filter(Boolean));
+
     return {
-      items,
+      items: filteredItems,
       summary: {
-        total: items.length,
+        total: allItems.length,
         totalProducts: allProducts.length,
-        available: items.filter((i) => i.isAvailable).length,
-        inStock: items.filter((i) => i.stockStatus === 'in_stock').length,
-        lowStock: items.filter((i) => i.stockStatus === 'low_stock').length,
-        outOfStock: items.filter((i) => i.stockStatus === 'out_of_stock').length,
+        available: allItems.filter((i) => i.isAvailable).length,
+        inStock: allItems.filter((i) => i.stockStatus === 'in_stock').length,
+        lowStock: allItems.filter((i) => i.stockStatus === 'low_stock').length,
+        outOfStock: allItems.filter((i) => i.stockStatus === 'out_of_stock').length,
         longLead: 0,
-        totalStockUnits: items.reduce((s, i) => s + i.stockQuantity, 0),
+        totalStockUnits: allItems.reduce((s, i) => s + i.stockQuantity, 0),
+        supplierCount: distinctSuppliers.size,
       },
     };
   }
@@ -432,6 +544,9 @@ export class AdminCatalogService {
 
     const nextQty =
       typeof patch.stockQuantity === 'number' ? patch.stockQuantity : existing.stockQuantity;
+    if (!Number.isInteger(nextQty) || nextQty < 0) {
+      throw new BadRequestException('stockQuantity must be a non-negative integer');
+    }
     const nextAvail =
       typeof patch.isAvailable === 'boolean' ? patch.isAvailable : nextQty > 0;
 
@@ -443,6 +558,16 @@ export class AdminCatalogService {
           typeof patch.minStockThreshold === 'number'
             ? patch.minStockThreshold
             : existing.minStockThreshold,
+        sellingPricePaise:
+          typeof patch.sellingPricePaise === 'number'
+            ? patch.sellingPricePaise
+            : existing.sellingPricePaise,
+        supplierCostPaise:
+          typeof patch.supplierCostPaise === 'number'
+            ? patch.supplierCostPaise
+            : existing.supplierCostPaise,
+        supplierId: typeof patch.supplierId === 'string' ? patch.supplierId : existing.supplierId,
+        supplierSku: typeof patch.supplierSku === 'string' ? patch.supplierSku : existing.supplierSku,
         isAvailable: nextAvail,
         lastStockQuantity: existing.stockQuantity,
         lastAvailabilityUpdate: new Date(),
@@ -487,7 +612,16 @@ export class AdminCatalogService {
     return { updatedCount: variantIds.length };
   }
 
-  async restockVariant(id: string, addQuantity: number, notes = 'Restock') {
+  async restockVariant(
+    id: string,
+    addQuantity: number,
+    notes = 'Restock',
+    supplierId?: string,
+    referenceNumber?: string,
+  ) {
+    if (!Number.isInteger(addQuantity) || addQuantity <= 0) {
+      throw new BadRequestException('Restock quantity must be a positive integer');
+    }
     const [existing] = await this.database.db
       .select()
       .from(productVariants)
@@ -498,7 +632,8 @@ export class AdminCatalogService {
     return this.updateInventoryVariant(id, {
       stockQuantity: nextQty,
       isAvailable: nextQty > 0,
-      reason: notes,
+      supplierId: supplierId ?? existing.supplierId,
+      reason: referenceNumber ? `${notes} (Ref: ${referenceNumber})` : notes,
     });
   }
 
@@ -526,7 +661,7 @@ export class AdminCatalogService {
     };
   }
 
-  async listPromotions() {
+  async listPromotions(query?: { type?: string; status?: string; search?: string }) {
     const rows = await this.database.db.select().from(promoCodes);
     const promotions = rows.map((p) => ({
       id: p.id,
@@ -555,8 +690,27 @@ export class AdminCatalogService {
     for (const pr of promotions) {
       typeCounts[pr.type] = (typeCounts[pr.type] ?? 0) + 1;
     }
+
+    let filtered = promotions;
+    if (query?.type && query.type !== 'all') {
+      filtered = filtered.filter((p) => p.type === query.type);
+    }
+    if (query?.status && query.status !== 'all') {
+      const wantActive = query.status === 'active';
+      filtered = filtered.filter((p) => p.isActive === wantActive);
+    }
+    if (query?.search?.trim()) {
+      const q = query.search.trim().toLowerCase();
+      filtered = filtered.filter(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          p.code.toLowerCase().includes(q) ||
+          p.description.toLowerCase().includes(q),
+      );
+    }
+
     return {
-      promotions,
+      promotions: filtered,
       summary: {
         total: promotions.length,
         active: promotions.filter((p) => p.isActive).length,
@@ -591,6 +745,8 @@ export class AdminCatalogService {
         discountValue: Number(input.discountValue ?? 10),
         minOrderPaise: Number(input.minOrderPaise ?? 0),
         usageLimit: typeof input.usageLimit === 'number' ? input.usageLimit : null,
+        startsAt: typeof input.startsAt === 'string' && input.startsAt ? new Date(input.startsAt) : new Date(),
+        endsAt: typeof input.endsAt === 'string' && input.endsAt ? new Date(input.endsAt) : null,
         active: input.isActive !== false && input.active !== false,
       })
       .returning();
@@ -606,13 +762,32 @@ export class AdminCatalogService {
       .limit(1);
     if (!existing) throw new NotFoundException('Promotion not found');
 
+    const rawType = typeof patch.discountType === 'string' ? patch.discountType : undefined;
     const [updated] = await this.database.db
       .update(promoCodes)
       .set({
         name: typeof patch.name === 'string' ? patch.name : existing.name,
+        code: typeof patch.code === 'string' && patch.code.trim() ? patch.code.trim().toUpperCase() : existing.code,
+        type: typeof patch.type === 'string' ? patch.type : existing.type,
         description: typeof patch.description === 'string' ? patch.description : existing.description,
+        discountType: rawType ? (rawType === 'percentage' || rawType === 'percent' ? 'percent' : 'flat') : existing.discountType,
         discountValue:
           typeof patch.discountValue === 'number' ? patch.discountValue : existing.discountValue,
+        minOrderPaise:
+          typeof patch.minOrderPaise === 'number' ? patch.minOrderPaise : existing.minOrderPaise,
+        usageLimit:
+          patch.usageLimit !== undefined
+            ? typeof patch.usageLimit === 'number'
+              ? patch.usageLimit
+              : null
+            : existing.usageLimit,
+        startsAt: typeof patch.startsAt === 'string' ? new Date(patch.startsAt) : existing.startsAt,
+        endsAt:
+          patch.endsAt !== undefined
+            ? typeof patch.endsAt === 'string' && patch.endsAt
+              ? new Date(patch.endsAt)
+              : null
+            : existing.endsAt,
         active:
           typeof patch.isActive === 'boolean'
             ? patch.isActive
@@ -651,7 +826,14 @@ export class AdminCatalogService {
     return { ok: true };
   }
 
-  async listReviews() {
+  async listReviews(query?: {
+    status?: string;
+    rating?: string;
+    productId?: string;
+    verifiedOnly?: string;
+    withMedia?: string;
+    search?: string;
+  }) {
     const [rows, allProducts, settings] = await Promise.all([
       this.database.db.select().from(productReviews).orderBy(desc(productReviews.createdAt)),
       this.database.db.select().from(products),
@@ -682,8 +864,39 @@ export class AdminCatalogService {
       reviews.length > 0
         ? Number((reviews.reduce((s, r) => s + r.rating, 0) / reviews.length).toFixed(1))
         : 0;
+
+    let filtered = reviews;
+    if (query?.status && query.status !== 'all') {
+      filtered = filtered.filter((r) => r.status === query.status);
+    }
+    if (query?.rating && query.rating !== 'all') {
+      const targetRating = Number(query.rating);
+      if (!Number.isNaN(targetRating)) {
+        filtered = filtered.filter((r) => r.rating === targetRating);
+      }
+    }
+    if (query?.productId && query.productId !== 'all') {
+      filtered = filtered.filter((r) => r.productId === query.productId);
+    }
+    if (query?.verifiedOnly === 'true') {
+      filtered = filtered.filter((r) => r.verifiedPurchase);
+    }
+    if (query?.withMedia === 'true') {
+      filtered = filtered.filter((r) => Array.isArray(r.mediaUrls) && r.mediaUrls.length > 0);
+    }
+    if (query?.search?.trim()) {
+      const q = query.search.trim().toLowerCase();
+      filtered = filtered.filter(
+        (r) =>
+          r.productTitle.toLowerCase().includes(q) ||
+          r.customerName.toLowerCase().includes(q) ||
+          r.comment.toLowerCase().includes(q) ||
+          r.sku.toLowerCase().includes(q),
+      );
+    }
+
     return {
-      reviews,
+      reviews: filtered,
       summary: {
         total: reviews.length,
         published: reviews.filter((r) => r.status === 'published').length,

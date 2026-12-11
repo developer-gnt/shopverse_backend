@@ -107,6 +107,18 @@ export class AuthController {
     );
   }
 
+  @Post('forgot-password')
+  @HttpCode(200)
+  async forgotPassword(@Body() body: { email?: string }) {
+    return this.authService.forgotPassword(body.email);
+  }
+
+  @Post('reset-password')
+  @HttpCode(200)
+  async resetPassword(@Body() body: { token?: string; newPassword?: string }) {
+    return this.authService.resetPassword(body.token, body.newPassword);
+  }
+
   @Post('signup')
   async signup(
     @Body() body: { name?: string; email?: string; password?: string },

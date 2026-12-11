@@ -27,7 +27,14 @@ export class AdminOpsService {
     private readonly adminService: AdminService,
   ) {}
 
-  async listOrders(query: { status?: string; search?: string }) {
+  async listOrders(query: {
+    status?: string;
+    paymentStatus?: string;
+    fulfillmentStatus?: string;
+    supplierId?: string;
+    range?: string;
+    search?: string;
+  }) {
     const allOrders = await this.database.db
       .select()
       .from(orders)
@@ -74,6 +81,20 @@ export class AdminOpsService {
       hydrated = hydrated.filter(
         (o) => o.fulfillmentStatus === query.status || o.paymentStatus === query.status,
       );
+    }
+    if (query.paymentStatus && query.paymentStatus !== 'all') {
+      hydrated = hydrated.filter((o) => o.paymentStatus === query.paymentStatus);
+    }
+    if (query.fulfillmentStatus && query.fulfillmentStatus !== 'all') {
+      hydrated = hydrated.filter((o) => o.fulfillmentStatus === query.fulfillmentStatus);
+    }
+    if (query.supplierId && query.supplierId !== 'all') {
+      hydrated = hydrated.filter((o) => o.supplierId === query.supplierId);
+    }
+    if (query.range && query.range !== 'all') {
+      const days = query.range === '7d' ? 7 : query.range === '90d' ? 90 : query.range === '1y' ? 365 : 30;
+      const cutoff = new Date(Date.now() - days * 86400_000);
+      hydrated = hydrated.filter((o) => o.createdAt >= cutoff);
     }
     if (query.search?.trim()) {
       const term = query.search.trim().toLowerCase();
@@ -202,7 +223,7 @@ export class AdminOpsService {
     return this.getOrderById(orderId);
   }
 
-  async reconcileOrder(orderId: string) {
+  async reconcileOrder(orderId: string, body?: { razorpayPaymentId?: string; eventId?: string }) {
     const [existing] = await this.database.db
       .select()
       .from(orders)
@@ -219,7 +240,9 @@ export class AdminOpsService {
             ? 'unfulfilled'
             : existing.fulfillmentStatus,
         razorpayPaymentId:
-          existing.razorpayPaymentId ?? `pay_reconciled_${crypto.randomUUID().slice(0, 8)}`,
+          body?.razorpayPaymentId?.trim() ||
+          existing.razorpayPaymentId ||
+          `pay_reconciled_${crypto.randomUUID().slice(0, 8)}`,
         updatedAt: new Date(),
       })
       .where(eq(orders.id, orderId));
@@ -227,7 +250,13 @@ export class AdminOpsService {
     return this.getOrderById(orderId);
   }
 
-  async listCustomers() {
+  async listCustomers(query?: {
+    segment?: string;
+    status?: string;
+    tier?: string;
+    joinedRange?: string;
+    search?: string;
+  }) {
     const [customerRows, orderRows] = await Promise.all([
       this.database.db.select().from(users).where(eq(users.role, 'customer')),
       this.database.db.select().from(orders),
@@ -248,13 +277,48 @@ export class AdminOpsService {
         totalOrders: custOrders.length,
         totalSpentPaise: paidOrders.reduce((sum, o) => sum + o.totalPaise, 0),
         lastOrderAt: custOrders[0]?.createdAt.toISOString() ?? null,
+        lastOrderDate: custOrders[0]?.createdAt.toISOString() ?? null,
         createdAt: c.createdAt.toISOString(),
         updatedAt: c.updatedAt.toISOString(),
       };
     });
     const cutoff = new Date(Date.now() - 30 * 86400_000);
+    let filtered = customers;
+    if (query?.segment && query.segment !== 'all') {
+      if (query.segment === 'active') {
+        filtered = filtered.filter((c) => c.status === 'active');
+      } else if (query.segment === 'inactive') {
+        filtered = filtered.filter((c) => c.status === 'inactive' || c.status === 'blocked');
+      } else if (query.segment === 'blocked') {
+        filtered = filtered.filter((c) => c.status === 'blocked');
+      } else if (query.segment === 'repeat') {
+        filtered = filtered.filter((c) => c.ordersCount > 1);
+      } else if (query.segment === 'new') {
+        filtered = filtered.filter((c) => new Date(c.createdAt) >= cutoff);
+      }
+    }
+    if (query?.status && query.status !== 'all') {
+      filtered = filtered.filter((c) => c.status === query.status);
+    }
+    if (query?.tier && query.tier !== 'all') {
+      filtered = filtered.filter((c) => c.tier.toLowerCase() === query.tier!.toLowerCase());
+    }
+    if (query?.joinedRange && query.joinedRange !== 'all') {
+      const days = query.joinedRange === '7d' ? 7 : query.joinedRange === '90d' ? 90 : 30;
+      const rangeCutoff = new Date(Date.now() - days * 86400_000);
+      filtered = filtered.filter((c) => new Date(c.createdAt) >= rangeCutoff);
+    }
+    if (query?.search?.trim()) {
+      const term = query.search.trim().toLowerCase();
+      filtered = filtered.filter(
+        (c) =>
+          c.name.toLowerCase().includes(term) ||
+          c.email.toLowerCase().includes(term) ||
+          (c.phone || '').toLowerCase().includes(term),
+      );
+    }
     return {
-      customers,
+      customers: filtered,
       summary: {
         total: customers.length,
         active: customers.filter((c) => c.status === 'active').length,
@@ -326,11 +390,26 @@ export class AdminOpsService {
   }
 
   async deleteCustomer(id: string) {
+    const [existing] = await this.database.db
+      .select({ id: users.id, role: users.role })
+      .from(users)
+      .where(eq(users.id, id))
+      .limit(1);
+    if (!existing) throw new NotFoundException('Customer not found');
+    if (existing.role !== 'customer') {
+      throw new BadRequestException('Cannot delete an administrator account via customer endpoint');
+    }
     await this.database.db.delete(users).where(eq(users.id, id));
     return { ok: true };
   }
 
-  async listSuppliers() {
+  async listSuppliers(query?: {
+    segment?: string;
+    status?: string;
+    tier?: string;
+    minRating?: string;
+    search?: string;
+  }) {
     const [supplierRows, dispatches, { orders: allOrders }] = await Promise.all([
       this.database.db.select().from(suppliers).orderBy(desc(suppliers.createdAt)),
       this.database.db.select().from(supplierDispatches).orderBy(desc(supplierDispatches.dispatchedAt)),
@@ -358,8 +437,38 @@ export class AdminOpsService {
         ? Number((enriched.reduce((sum, s) => sum + (s.rating || 4.5), 0) / enriched.length).toFixed(1))
         : 0;
 
+    let filtered = enriched;
+    if (query?.segment && query.segment !== 'all') {
+      if (query.segment === 'active') filtered = filtered.filter((s) => s.isActive);
+      else if (query.segment === 'inactive') filtered = filtered.filter((s) => !s.isActive);
+      else if (query.segment === 'preferred') filtered = filtered.filter((s) => s.tier === 'Preferred');
+      else if (query.segment === 'new') filtered = filtered.filter((s) => s.tier === 'New');
+    }
+    if (query?.status && query.status !== 'all') {
+      const wantActive = query.status === 'active';
+      filtered = filtered.filter((s) => s.isActive === wantActive);
+    }
+    if (query?.tier && query.tier !== 'all') {
+      filtered = filtered.filter((s) => s.tier === query.tier);
+    }
+    if (query?.minRating && Number(query.minRating) > 0) {
+      const min = Number(query.minRating);
+      filtered = filtered.filter((s) => (s.rating || 0) >= min);
+    }
+    if (query?.search?.trim()) {
+      const q = query.search.trim().toLowerCase();
+      filtered = filtered.filter(
+        (s) =>
+          s.name.toLowerCase().includes(q) ||
+          (s.contactName || '').toLowerCase().includes(q) ||
+          (s.email || '').toLowerCase().includes(q) ||
+          (s.city || '').toLowerCase().includes(q) ||
+          s.categoryName.toLowerCase().includes(q),
+      );
+    }
+
     return {
-      suppliers: enriched,
+      suppliers: filtered,
       summary: {
         total: enriched.length,
         active: enriched.filter((s) => s.isActive).length,
@@ -434,6 +543,9 @@ export class AdminOpsService {
       this.database.db.select().from(suppliers).where(eq(suppliers.id, input.supplierId)).limit(1),
     ]);
     if (!sup) throw new NotFoundException('Supplier not found');
+    if (order.paymentStatus !== 'paid') {
+      throw new BadRequestException('Cannot dispatch an unpaid order');
+    }
 
     const [dispatch] = await this.database.db
       .insert(supplierDispatches)
@@ -461,7 +573,12 @@ export class AdminOpsService {
     return dispatch;
   }
 
-  async listReturns() {
+  async listReturns(query?: {
+    status?: string;
+    requestType?: string;
+    range?: string;
+    search?: string;
+  }) {
     const [rows, settings] = await Promise.all([
       this.database.db.select().from(returns).orderBy(desc(returns.createdAt)),
       this.adminService.getSettings(),
@@ -473,16 +590,49 @@ export class AdminOpsService {
       createdAt: r.createdAt.toISOString(),
       updatedAt: r.updatedAt.toISOString(),
     }));
+
+    let filtered = mappedReturns;
+    if (query?.status && query.status !== 'all') {
+      filtered = filtered.filter((r) => r.status === query.status);
+    }
+    if (query?.requestType && query.requestType !== 'all') {
+      filtered = filtered.filter((r) => r.requestType === query.requestType);
+    }
+    if (query?.range && query.range !== 'all') {
+      const days = query.range === '7d' ? 7 : query.range === '90d' ? 90 : 30;
+      const cutoff = new Date(Date.now() - days * 86400_000);
+      filtered = filtered.filter((r) => new Date(r.createdAt) >= cutoff);
+    }
+    if (query?.search?.trim()) {
+      const q = query.search.trim().toLowerCase();
+      filtered = filtered.filter(
+        (r) =>
+          r.requestNumber.toLowerCase().includes(q) ||
+          r.orderNumber.toLowerCase().includes(q) ||
+          r.customerName.toLowerCase().includes(q) ||
+          (r.productTitle || '').toLowerCase().includes(q) ||
+          r.reason.toLowerCase().includes(q),
+      );
+    }
+
     return {
-      returns: mappedReturns,
+      returns: filtered,
       summary: {
         total: mappedReturns.length,
         requested: mappedReturns.filter((r) => r.status === 'requested').length,
+        requestedCount: mappedReturns.filter((r) => r.status === 'requested').length,
         approved: mappedReturns.filter((r) => r.status === 'approved').length,
+        approvedCount: mappedReturns.filter((r) => r.status === 'approved').length,
         in_transit: mappedReturns.filter((r) => r.status === 'in_transit').length,
+        inTransitCount: mappedReturns.filter((r) => r.status === 'in_transit').length,
         refunded: mappedReturns.filter((r) => r.status === 'refunded').length,
+        refundedCount: mappedReturns.filter((r) => r.status === 'refunded').length,
         rejected: mappedReturns.filter((r) => r.status === 'rejected').length,
+        rejectedCount: mappedReturns.filter((r) => r.status === 'rejected').length,
         totalRefundPaise: mappedReturns
+          .filter((r) => r.status === 'refunded')
+          .reduce((s, r) => s + r.amountPaise, 0),
+        totalRefundAmountPaise: mappedReturns
           .filter((r) => r.status === 'refunded')
           .reduce((s, r) => s + r.amountPaise, 0),
       },
@@ -650,7 +800,7 @@ export class AdminOpsService {
     return { updatedCount: orderIds.length };
   }
 
-  async listAbandonedCarts() {
+  async listAbandonedCarts(query?: { status?: string; range?: string; search?: string }) {
     const carts = await this.database.db
       .select()
       .from(abandonedCarts)
@@ -669,16 +819,36 @@ export class AdminOpsService {
       0,
     );
     const totalPool = abandonedOnly.length + reminderSent.length + recovered.length;
+
+    let filtered = carts;
+    if (query?.status && query.status !== 'all') {
+      filtered = filtered.filter((c) => c.status === query.status);
+    }
+    if (query?.range && query.range !== 'all') {
+      const days = query.range === '7d' ? 7 : query.range === '90d' ? 90 : 30;
+      const cutoff = new Date(Date.now() - days * 86400_000);
+      filtered = filtered.filter((c) => new Date(c.lastActivityAt) >= cutoff);
+    }
+    if (query?.search?.trim()) {
+      const q = query.search.trim().toLowerCase();
+      filtered = filtered.filter(
+        (c) =>
+          (c.customerName || '').toLowerCase().includes(q) ||
+          (c.customerEmail || '').toLowerCase().includes(q) ||
+          c.id.toLowerCase().includes(q),
+      );
+    }
+
     return {
-      carts,
+      carts: filtered,
       summary: {
         totalAbandoned: abandonedOnly.length + reminderSent.length,
         abandonedValuePaise,
         recoveredCount: recovered.length,
         recoveryRevenuePaise,
         recoveryRatePct: totalPool > 0 ? Math.round((recovered.length / totalPool) * 100) : 0,
-        abandonedDeltaPct: -4.2,
-        recoveredDeltaPct: 9.5,
+        abandonedDeltaPct: 0,
+        recoveredDeltaPct: 0,
         activeCount: active.length,
         abandonedOnlyCount: abandonedOnly.length,
         reminderSentCount: reminderSent.length,
@@ -699,25 +869,97 @@ export class AdminOpsService {
 
   async remindAbandonedCart(id: string) {
     const cart = await this.getAbandonedCartById(id);
-    const nextReminders = [
-      ...(cart.reminders || []),
-      {
-        id: `rem_${crypto.randomUUID().slice(0, 8)}`,
-        cartId: cart.id,
-        reminderNumber: (cart.reminders?.length ?? 0) + 1,
-        channel: 'email',
-        recipientEmail: cart.customerEmail,
-        deliveryStatus: 'sent',
-        reminderType: 'manual',
-        sentBy: 'Admin',
-        sentAt: new Date().toISOString(),
-      },
-    ];
+    const resendKey = process.env.RESEND_API_KEY?.trim();
+    const fromEmail = process.env.STORE_FROM_EMAIL?.trim() || 'onboarding@resend.dev';
+    const emailConfigured = Boolean(resendKey);
+    let deliveryStatus: 'sent' | 'failed' | 'not_configured' = 'not_configured';
+
+    if (resendKey && cart.customerEmail) {
+      try {
+        const resp = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${resendKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: fromEmail,
+            to: [cart.customerEmail],
+            subject: 'You left items in your ShopVerse cart',
+            html: `<p>Hi ${cart.customerName || 'there'},</p><p>Complete your ShopVerse checkout anytime using your saved cart.</p>`,
+          }),
+        });
+        deliveryStatus = resp.ok ? 'sent' : 'failed';
+      } catch {
+        deliveryStatus = 'failed';
+      }
+    }
+
+    const reminder = {
+      id: `rem_${crypto.randomUUID().slice(0, 8)}`,
+      cartId: cart.id,
+      reminderNumber: (cart.reminders?.length ?? 0) + 1,
+      channel: 'email',
+      recipientEmail: cart.customerEmail,
+      deliveryStatus,
+      reminderType: 'manual',
+      sentBy: 'Admin',
+      sentAt: new Date().toISOString(),
+    };
+    const nextReminders = [...(cart.reminders || []), reminder];
     const [updated] = await this.database.db
       .update(abandonedCarts)
-      .set({ status: 'reminder_sent', reminders: nextReminders })
+      .set({
+        status: deliveryStatus === 'sent' ? 'reminder_sent' : cart.status,
+        reminders: nextReminders,
+      })
       .where(eq(abandonedCarts.id, id))
       .returning();
-    return { cart: updated, deliveryStatus: 'sent' };
+    return { cart: updated, reminder, deliveryStatus, emailConfigured };
+  }
+
+  async calculateShipping(body: { orderTotalPaise?: number; weightKg?: number; pincode?: string }) {
+    const total = Number(body.orderTotalPaise ?? 0);
+    const weightKg = Math.max(0.5, Number(body.weightKg ?? 1));
+    const pincode = body.pincode?.trim() || '';
+    const zones = await this.database.db.select().from(shippingZones);
+    const activeZones = zones.filter((z) => z.isActive);
+    const matchedZone =
+      (pincode
+        ? activeZones.find((z) =>
+            (z.pincodePrefixes || []).some((prefix) => pincode.startsWith(prefix)),
+          )
+        : undefined) ?? activeZones[0];
+
+    if (!matchedZone) {
+      return {
+        serviceable: false,
+        zone: null,
+        shippingPaise: 0,
+        freeShippingApplied: false,
+        estimatedDays: 'Unavailable',
+        reason: 'No active shipping zones configured',
+      };
+    }
+
+    const freeShippingApplied =
+      matchedZone.freeShippingThresholdPaise !== null &&
+      total >= matchedZone.freeShippingThresholdPaise;
+    const rawCharge =
+      matchedZone.rateType === 'weight'
+        ? Math.round(matchedZone.perKgRatePaise * weightKg)
+        : matchedZone.flatRatePaise;
+    const shippingPaise = freeShippingApplied ? 0 : rawCharge;
+
+    return {
+      serviceable: true,
+      zone: matchedZone.name,
+      shippingPaise,
+      freeShippingApplied,
+      estimatedDays: matchedZone.estimatedDays,
+      reason: freeShippingApplied
+        ? `Free shipping unlocked above ₹${Math.round((matchedZone.freeShippingThresholdPaise ?? 0) / 100)}`
+        : `${matchedZone.name} (${matchedZone.rateType} rate)`,
+    };
   }
 }
