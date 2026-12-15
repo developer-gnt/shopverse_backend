@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { desc, eq } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service.js';
-import { productReviews, products } from '../database/schema/index.js';
+import { categories, productReviews, products } from '../database/schema/index.js';
 
 export interface ProductQueryParams {
   category?: string;
@@ -25,12 +25,24 @@ export class ProductsService {
   constructor(private readonly database: DatabaseService) {}
 
   async listProducts(query: ProductQueryParams) {
-    const all = await this.database.db
-      .select()
-      .from(products)
-      .orderBy(desc(products.createdAt));
+    const [all, allCategories] = await Promise.all([
+      this.database.db.select().from(products).orderBy(desc(products.createdAt)),
+      this.database.db.select({ id: categories.id, slug: categories.slug, parentId: categories.parentId }).from(categories),
+    ]);
 
     const category = query.category?.trim();
+    const allowedCategorySlugs = new Set<string>();
+    if (category) {
+      allowedCategorySlugs.add(category);
+      const parentCat = allCategories.find((c) => c.slug === category);
+      if (parentCat) {
+        for (const c of allCategories) {
+          if (c.parentId === parentCat.id) {
+            allowedCategorySlugs.add(c.slug);
+          }
+        }
+      }
+    }
     const q = query.q?.trim().toLowerCase();
     const subcategories = query.subcategories
       ? query.subcategories.split(',').map((s) => s.trim()).filter(Boolean)
@@ -44,12 +56,18 @@ export class ProductsService {
 
     const filtered = all.filter((p) => {
       if (!p.isActive || p.isArchived) return false;
-      if (category && p.categorySlug !== category) return false;
+      if (category && !allowedCategorySlugs.has(p.categorySlug)) return false;
       if (q) {
         const hay = `${p.title} ${p.subtitle} ${p.brand} ${p.categoryName} ${p.subcategory}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
-      if (subcategories.length > 0 && !subcategories.includes(p.subcategory)) return false;
+      if (
+        subcategories.length > 0 &&
+        !subcategories.includes(p.subcategory) &&
+        !subcategories.includes(p.categoryName)
+      ) {
+        return false;
+      }
       if (brands.length > 0 && !brands.includes(p.brand)) return false;
       if (maxPrice > 0 && p.pricePaise > maxPrice) return false;
       if (minRating > 0 && p.rating < minRating) return false;

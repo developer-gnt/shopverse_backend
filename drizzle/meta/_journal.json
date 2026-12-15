@@ -22,6 +22,20 @@
       "when": 1796737347565,
       "tag": "0002_secret_rocket_racer",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796975317604,
+      "tag": "0003_neat_miss_america",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796982314027,
+      "tag": "0004_normal_white_tiger",
+      "breakpoints": true
     }
   ]
 }

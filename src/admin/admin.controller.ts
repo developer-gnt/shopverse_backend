@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   BadRequestException,
@@ -110,16 +111,27 @@ export class AdminController {
   }
 
   @Post('uploads/local')
-  localUpload(@Body() body: { filename?: string; dataUrl?: string }) {
-    const base = path.basename(body.filename || `${crypto.randomUUID()}.png`);
+  async localUpload(@Body() body: { filename?: string; key?: string; dataUrl?: string; dataBase64?: string }) {
+    const base = path.basename(body.filename || body.key || `${crypto.randomUUID()}.png`);
     if (!/\.(png|jpe?g|webp|gif)$/i.test(base)) {
       throw new BadRequestException('Only png, jpg, jpeg, webp, and gif image uploads are allowed');
     }
-    if (body.dataUrl && !/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(body.dataUrl)) {
-      throw new BadRequestException('Invalid image dataUrl format');
+    const dataUrl = body.dataUrl ?? body.dataBase64;
+    const safeKey = `${Date.now()}-${base.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    if (dataUrl) {
+      const match = /^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+      if (!match) {
+        throw new BadRequestException('Invalid image dataUrl format');
+      }
+      const buf = Buffer.from(match[2], 'base64');
+      if (buf.length > 5 * 1024 * 1024) {
+        throw new BadRequestException('Image exceeds 5MB upload limit');
+      }
+      const uploadDir = path.resolve(process.cwd(), 'public', 'uploads');
+      await fs.mkdir(uploadDir, { recursive: true });
+      await fs.writeFile(path.join(uploadDir, safeKey), buf);
     }
-    const url = body.dataUrl || `/uploads/${base.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-    return { url };
+    return { url: `/uploads/${safeKey}`, key: safeKey };
   }
 
   // Products
@@ -128,8 +140,9 @@ export class AdminController {
     @Query('status') status?: string,
     @Query('search') search?: string,
     @Query('categoryId') categoryId?: string,
+    @Query('availability') availability?: string,
   ) {
-    return this.catalog.listProducts({ status, search, categoryId });
+    return this.catalog.listProducts({ status, search, categoryId, availability });
   }
 
   @Post('products')
@@ -162,8 +175,12 @@ export class AdminController {
 
   // Categories
   @Get('categories')
-  listCategories(@Query('search') search?: string, @Query('status') status?: string) {
-    return this.catalog.listCategories({ search, status });
+  listCategories(
+    @Query('search') search?: string,
+    @Query('status') status?: string,
+    @Query('type') type?: string,
+  ) {
+    return this.catalog.listCategories({ search, status, type });
   }
 
   @Post('categories')
@@ -193,8 +210,22 @@ export class AdminController {
 
   // Inventory
   @Get('inventory')
-  listInventory() {
-    return this.catalog.listInventory();
+  listInventory(
+    @Query('stockStatus') stockStatus?: string,
+    @Query('categoryId') categoryId?: string,
+    @Query('supplierId') supplierId?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.catalog.listInventory({
+      stockStatus,
+      categoryId,
+      supplierId,
+      dateFrom,
+      dateTo,
+      search,
+    });
   }
 
   @Get('inventory/history')
@@ -204,6 +235,11 @@ export class AdminController {
 
   @Post('inventory/bulk')
   bulkUpdateInventory(@Body() body: { variantIds?: string[]; isAvailable?: boolean }) {
+    return this.catalog.bulkUpdateInventory(body.variantIds ?? [], Boolean(body.isAvailable));
+  }
+
+  @Patch('inventory/bulk')
+  bulkUpdateInventoryPatch(@Body() body: { variantIds?: string[]; isAvailable?: boolean }) {
     return this.catalog.bulkUpdateInventory(body.variantIds ?? [], Boolean(body.isAvailable));
   }
 
@@ -218,15 +254,29 @@ export class AdminController {
   @Post('inventory/:id/restock')
   async restockInventory(
     @Param('id') id: string,
-    @Body() body: { addQuantity?: number; notes?: string },
+    @Body()
+    body: {
+      quantityToAdd?: number;
+      addQuantity?: number;
+      supplierId?: string;
+      referenceNumber?: string;
+      notes?: string;
+    },
   ) {
-    return { variant: await this.catalog.restockVariant(id, Number(body.addQuantity ?? 10), body.notes) };
+    const qty = Number(body.quantityToAdd ?? body.addQuantity ?? 10);
+    return {
+      variant: await this.catalog.restockVariant(id, qty, body.notes, body.supplierId, body.referenceNumber),
+    };
   }
 
   // Promotions
   @Get('promotions')
-  listPromotions() {
-    return this.catalog.listPromotions();
+  listPromotions(
+    @Query('type') type?: string,
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.catalog.listPromotions({ type, status, search });
   }
 
   @Post('promotions')
@@ -266,8 +316,22 @@ export class AdminController {
 
   // Reviews
   @Get('reviews')
-  listReviews() {
-    return this.catalog.listReviews();
+  listReviews(
+    @Query('status') status?: string,
+    @Query('rating') rating?: string,
+    @Query('productId') productId?: string,
+    @Query('verifiedOnly') verifiedOnly?: string,
+    @Query('withMedia') withMedia?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.catalog.listReviews({
+      status,
+      rating,
+      productId,
+      verifiedOnly,
+      withMedia,
+      search,
+    });
   }
 
   @Patch('reviews/settings')
@@ -299,8 +363,15 @@ export class AdminController {
 
   // Orders
   @Get('orders')
-  listOrders(@Query('status') status?: string, @Query('search') search?: string) {
-    return this.ops.listOrders({ status, search });
+  listOrders(
+    @Query('status') status?: string,
+    @Query('paymentStatus') paymentStatus?: string,
+    @Query('fulfillmentStatus') fulfillmentStatus?: string,
+    @Query('supplierId') supplierId?: string,
+    @Query('range') range?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.ops.listOrders({ status, paymentStatus, fulfillmentStatus, supplierId, range, search });
   }
 
   @Get('orders/:id')
@@ -319,14 +390,23 @@ export class AdminController {
   }
 
   @Post('orders/:id/reconcile')
-  async reconcileOrder(@Param('id') id: string) {
-    return { order: await this.ops.reconcileOrder(id) };
+  async reconcileOrder(
+    @Param('id') id: string,
+    @Body() body: { razorpayPaymentId?: string; eventId?: string },
+  ) {
+    return { order: await this.ops.reconcileOrder(id, body) };
   }
 
   // Customers
   @Get('customers')
-  listCustomers() {
-    return this.ops.listCustomers();
+  listCustomers(
+    @Query('segment') segment?: string,
+    @Query('status') status?: string,
+    @Query('tier') tier?: string,
+    @Query('joinedRange') joinedRange?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.ops.listCustomers({ segment, status, tier, joinedRange, search });
   }
 
   @Get('customers/:id')
@@ -351,8 +431,14 @@ export class AdminController {
 
   // Suppliers
   @Get('suppliers')
-  listSuppliers() {
-    return this.ops.listSuppliers();
+  listSuppliers(
+    @Query('segment') segment?: string,
+    @Query('status') status?: string,
+    @Query('tier') tier?: string,
+    @Query('minRating') minRating?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.ops.listSuppliers({ segment, status, tier, minRating, search });
   }
 
   @Post('suppliers')
@@ -379,8 +465,13 @@ export class AdminController {
 
   // Returns
   @Get('returns')
-  listReturns() {
-    return this.ops.listReturns();
+  listReturns(
+    @Query('status') status?: string,
+    @Query('requestType') requestType?: string,
+    @Query('range') range?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.ops.listReturns({ status, requestType, range, search });
   }
 
   @Patch('returns/policy')
@@ -431,10 +522,8 @@ export class AdminController {
   }
 
   @Post('shipping/calculate')
-  calculateShipping(@Body() body: { orderTotalPaise?: number; weightKg?: number }) {
-    const total = Number(body.orderTotalPaise ?? 0);
-    const shippingPaise = total >= 99900 ? 0 : 7900;
-    return { shippingPaise, estimatedDays: '3-5 business days' };
+  calculateShipping(@Body() body: { orderTotalPaise?: number; weightKg?: number; pincode?: string }) {
+    return this.ops.calculateShipping(body);
   }
 
   @Patch('shipping/couriers/:id')
@@ -449,8 +538,12 @@ export class AdminController {
 
   // Abandoned Carts
   @Get('abandoned-carts')
-  listAbandonedCarts() {
-    return this.ops.listAbandonedCarts();
+  listAbandonedCarts(
+    @Query('status') status?: string,
+    @Query('range') range?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.ops.listAbandonedCarts({ status, range, search });
   }
 
   @Get('abandoned-carts/:id')

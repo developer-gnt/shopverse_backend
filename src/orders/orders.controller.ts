@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard, OptionalAuthGuard } from '../auth/auth.guards.js';
 import type { AuthenticatedRequest } from '../auth/auth.guards.js';
 import { OrdersService } from './orders.service.js';
@@ -26,9 +26,10 @@ export class OrdersController {
         city: string;
         state: string;
         pincode: string;
+        saveAddress?: boolean;
       };
       paymentMethod?: 'upi' | 'card' | 'netbanking';
-      promoCode?: string;
+      promoCode?: string | null;
       customerEmail?: string;
     },
   ) {
@@ -36,9 +37,28 @@ export class OrdersController {
   }
 
   @Post('checkout/preview-verify')
+  @UseGuards(OptionalAuthGuard)
   @HttpCode(200)
-  async previewVerify(@Body() body: { razorpayOrderId?: string }) {
-    return this.ordersService.previewVerify(body.razorpayOrderId);
+  async previewVerify(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: { razorpayOrderId?: string },
+  ) {
+    return this.ordersService.previewVerify(body.razorpayOrderId, req.authUser);
+  }
+
+  @Post('checkout/verify')
+  @UseGuards(OptionalAuthGuard)
+  @HttpCode(200)
+  async verifyPayment(
+    @Req() req: AuthenticatedRequest,
+    @Body()
+    body: {
+      razorpayOrderId?: string;
+      razorpayPaymentId?: string;
+      razorpaySignature?: string;
+    },
+  ) {
+    return this.ordersService.verifyLivePayment(body, req.authUser);
   }
 
   @Get('orders')
@@ -52,9 +72,10 @@ export class OrdersController {
   @UseGuards(OptionalAuthGuard)
   async getOrder(
     @Param('orderNumber') orderNumber: string,
+    @Query('email') email: string | undefined,
     @Req() req: AuthenticatedRequest,
   ) {
-    const order = await this.ordersService.getOrderByNumber(orderNumber, req.authUser);
+    const order = await this.ordersService.getOrderByNumber(orderNumber, req.authUser, email);
     return { order };
   }
 }

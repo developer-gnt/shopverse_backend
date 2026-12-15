@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put, Req, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/auth.guards.js';
 import type { AuthenticatedRequest } from '../auth/auth.guards.js';
 import { CartService } from './cart.service.js';
@@ -64,6 +64,38 @@ export class CartController {
     },
   ) {
     const address = await this.cartService.saveAddress(req.authUser!.sub, body);
+    return { address };
+  }
+
+  @Patch('addresses/:id')
+  @UseGuards(JwtAuthGuard)
+  async updateAddress(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body()
+    body: {
+      fullName?: string;
+      phone?: string;
+      address?: string;
+      city?: string;
+      state?: string;
+      pincode?: string;
+    },
+  ) {
+    const address = await this.cartService.updateAddress(req.authUser!.sub, id, body);
+    return { address };
+  }
+
+  @Delete('addresses/:id')
+  @UseGuards(JwtAuthGuard)
+  async deleteAddress(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
+    return this.cartService.deleteAddress(req.authUser!.sub, id);
+  }
+
+  @Patch('addresses/:id/default')
+  @UseGuards(JwtAuthGuard)
+  async setDefaultAddress(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
+    const address = await this.cartService.setDefaultAddress(req.authUser!.sub, id);
     return { address };
   }
 

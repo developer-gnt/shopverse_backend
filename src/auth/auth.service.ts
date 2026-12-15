@@ -5,6 +5,8 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
+  OnModuleInit,
   UnauthorizedException,
 } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
@@ -15,6 +17,7 @@ import { users } from '../database/schema/index.js';
 const scryptAsync = promisify(crypto.scrypt);
 const EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
 export const AUTH_COOKIE_NAME = 'sv_session';
+const SESSION_TTL_SECONDS = 365 * 24 * 60 * 60; // 1 year persistent session until explicit logout
 
 export interface AuthTokenPayload {
   sub: string;
@@ -26,8 +29,22 @@ export interface AuthTokenPayload {
 }
 
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleInit {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(private readonly database: DatabaseService) {}
+
+  onModuleInit(): void {
+    const configured = process.env.JWT_SECRET?.trim();
+    if (!configured || configured.length < 16) {
+      if (process.env.NODE_ENV === 'production') {
+        throw new Error('JWT_SECRET must be set (>= 16 characters) in production');
+      }
+      this.logger.warn(
+        'JWT_SECRET is not set or < 16 chars; using ephemeral dev secret (sessions will reset on restart).',
+      );
+    }
+  }
 
   private getJwtSecret(): string {
     const configured = process.env.JWT_SECRET?.trim();
@@ -60,7 +77,7 @@ export class AuthService {
       name: user.name,
       role: user.role,
       iat: now,
-      exp: now + 7 * 24 * 60 * 60,
+      exp: now + SESSION_TTL_SECONDS,
     };
     const headerB64 = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
     const payloadB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
@@ -120,7 +137,7 @@ export class AuthService {
     const parts = [
       `${AUTH_COOKIE_NAME}=${encodeURIComponent(token)}`,
       'Path=/',
-      `Max-Age=${7 * 24 * 60 * 60}`,
+      `Max-Age=${SESSION_TTL_SECONDS}`,
       'HttpOnly',
       isProd ? 'SameSite=None' : 'SameSite=Lax',
     ];
@@ -129,7 +146,15 @@ export class AuthService {
   }
 
   clearAuthCookie(res: Response): void {
-    const parts = [`${AUTH_COOKIE_NAME}=`, 'Path=/', 'Max-Age=0', 'HttpOnly', 'SameSite=Lax'];
+    const isProd = process.env.NODE_ENV === 'production';
+    const parts = [
+      `${AUTH_COOKIE_NAME}=`,
+      'Path=/',
+      'Max-Age=0',
+      'HttpOnly',
+      isProd ? 'SameSite=None' : 'SameSite=Lax',
+    ];
+    if (isProd) parts.push('Secure', 'Partitioned');
     res.setHeader('Set-Cookie', parts.join('; '));
   }
 
@@ -321,6 +346,89 @@ export class AuthService {
       .update(users)
       .set({ passwordHash, updatedAt: new Date() })
       .where(eq(users.id, userId));
+    return { ok: true };
+  }
+
+  async forgotPassword(rawEmail?: string) {
+    const email = rawEmail?.trim().toLowerCase() ?? '';
+    if (!email.includes('@')) {
+      throw new BadRequestException('Valid email is required');
+    }
+    const resendKey = process.env.RESEND_API_KEY?.trim();
+    const fromEmail = process.env.STORE_FROM_EMAIL?.trim() || 'onboarding@resend.dev';
+    const [existing] = await this.database.db
+      .select({ id: users.id, email: users.email, name: users.name })
+      .from(users)
+      .where(eq(users.email, email))
+      .limit(1);
+
+    if (existing && resendKey) {
+      const now = Math.floor(Date.now() / 1000);
+      const headerB64 = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+      const payloadB64 = Buffer.from(
+        JSON.stringify({ sub: existing.id, purpose: 'password_reset', exp: now + 900 }),
+      ).toString('base64url');
+      const sig = crypto
+        .createHmac('sha256', this.getJwtSecret())
+        .update(`${headerB64}.${payloadB64}`)
+        .digest('base64url');
+      const resetToken = `${headerB64}.${payloadB64}.${sig}`;
+      const resetBase = process.env.STOREFRONT_URL?.trim() || 'http://localhost:3000';
+      await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromEmail,
+          to: [existing.email],
+          subject: 'ShopVerse Password Reset',
+          html: `<p>Hi ${existing.name},</p><p>Reset your ShopVerse password using this link (valid for 15 minutes): <a href="${resetBase}/account?resetToken=${encodeURIComponent(resetToken)}">Reset Password</a></p>`,
+        }),
+      }).catch((err) => this.logger.warn(`Password reset email failed: ${(err as Error).message}`));
+    }
+
+    return {
+      ok: true,
+      emailConfigured: Boolean(resendKey),
+      message: 'If an account exists for this email, reset instructions have been processed.',
+    };
+  }
+
+  async resetPassword(token?: string, newPassword?: string) {
+    if (!token || !newPassword || newPassword.length < 8) {
+      throw new BadRequestException('Valid token and password (min 8 chars) are required');
+    }
+    const parts = token.split('.');
+    if (parts.length !== 3) {
+      throw new UnauthorizedException('Invalid or expired reset token');
+    }
+    const [headerB64, payloadB64, sigB64] = parts;
+    const expectedSig = crypto
+      .createHmac('sha256', this.getJwtSecret())
+      .update(`${headerB64}.${payloadB64}`)
+      .digest('base64url');
+    const sigBuf = Buffer.from(sigB64);
+    const expectedBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      throw new UnauthorizedException('Invalid or expired reset token');
+    }
+    let payload: { sub?: string; purpose?: string; exp?: number };
+    try {
+      payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    } catch {
+      throw new UnauthorizedException('Invalid or expired reset token');
+    }
+    if (!payload.sub || payload.purpose !== 'password_reset' || !payload.exp || payload.exp < Math.floor(Date.now() / 1000)) {
+      throw new UnauthorizedException('Invalid or expired reset token');
+    }
+
+    const passwordHash = await this.hashPassword(newPassword);
+    await this.database.db
+      .update(users)
+      .set({ passwordHash, updatedAt: new Date() })
+      .where(eq(users.id, payload.sub));
     return { ok: true };
   }
 }
