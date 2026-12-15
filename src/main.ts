@@ -25,10 +25,22 @@ async function bootstrap() {
     .filter(Boolean);
   const allowedOrigins = configuredOrigins.length > 0 ? configuredOrigins : defaultOrigins;
 
-  // Enable frontend & admin dashboard communication
+  // Enable frontend & admin dashboard communication (including Vercel preview/production URLs)
   app.enableCors({
-    origin: allowedOrigins,
+    origin: (origin, callback) => {
+      if (
+        !origin ||
+        allowedOrigins.includes(origin) ||
+        /^https:\/\/shopverse-[a-z0-9-]+\.vercel\.app$/i.test(origin)
+      ) {
+        callback(null, true);
+        return;
+      }
+      callback(new Error(`CORS blocked for origin: ${origin}`), false);
+    },
     credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
   });
 
   // API prefix
