@@ -10,7 +10,7 @@ async function bootstrap() {
 
   // Enable frontend & admin dashboard communication
   app.enableCors({
-    origin: ['http://localhost:3000', 'http://localhost:5000'],
+    origin: ['https://shopverse-website-ko8lbpaaj-gnt4.vercel.app', 'http://localhost:3000', 'http://localhost:5000'],
     credentials: true,
   });
 
