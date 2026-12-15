@@ -129,6 +129,10 @@ export class PaymentsService {
         throw new BadRequestException('Payment currency mismatch');
       }
 
+      if (existingOrder.paymentStatus === 'paid') {
+        return { status: 'already_paid', orderId: existingOrder.id };
+      }
+
       await tx
         .update(orders)
         .set({

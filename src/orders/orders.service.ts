@@ -59,7 +59,18 @@ export class OrdersService {
       }),
     });
     if (!resp.ok) {
-      throw new BadRequestException('Unable to initialize Razorpay payment order');
+      let reason = '';
+      try {
+        const errBody = (await resp.json()) as { error?: { description?: string; code?: string } };
+        reason = errBody?.error?.description || errBody?.error?.code || '';
+      } catch {
+        // ignore parse failure
+      }
+      throw new BadRequestException(
+        reason
+          ? `Unable to initialize Razorpay payment order (${reason})`
+          : 'Unable to initialize Razorpay payment order',
+      );
     }
     const data = (await resp.json()) as { id?: string };
     if (!data.id) {
@@ -469,6 +480,14 @@ export class OrdersService {
       }
       if (existing.userId && (!user || (user.sub !== existing.userId && user.role !== 'admin'))) {
         throw new ForbiddenException('You do not have access to this order');
+      }
+
+      if (existing.paymentStatus === 'paid') {
+        const items = await tx
+          .select()
+          .from(orderItems)
+          .where(eq(orderItems.orderId, existing.id));
+        return { order: { ...existing, items } };
       }
 
       const [updated] = await tx

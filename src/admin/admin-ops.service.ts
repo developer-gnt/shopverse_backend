@@ -223,7 +223,7 @@ export class AdminOpsService {
     return this.getOrderById(orderId);
   }
 
-  async reconcileOrder(orderId: string, body?: { razorpayPaymentId?: string; eventId?: string }) {
+  async reconcileOrder(orderId: string, _body?: { razorpayPaymentId?: string; eventId?: string }) {
     const [existing] = await this.database.db
       .select()
       .from(orders)
@@ -231,18 +231,91 @@ export class AdminOpsService {
       .limit(1);
     if (!existing) throw new NotFoundException('Order not found');
 
+    if (existing.paymentStatus === 'paid') {
+      return this.getOrderById(orderId);
+    }
+
+    const keyId = process.env.RAZORPAY_KEY_ID?.trim();
+    const keySecret = process.env.RAZORPAY_KEY_SECRET?.trim();
+    if (!keyId || !keySecret || keyId.includes('YOUR_')) {
+      throw new BadRequestException('Razorpay credentials are not configured for reconciliation');
+    }
+    if (!existing.razorpayOrderId || !existing.razorpayOrderId.startsWith('order_')) {
+      throw new BadRequestException('Order does not have a valid Razorpay order ID');
+    }
+
+    const auth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+    const resp = await fetch(
+      `https://api.razorpay.com/v1/orders/${encodeURIComponent(existing.razorpayOrderId)}/payments`,
+      {
+        headers: { Authorization: `Basic ${auth}` },
+      },
+    );
+    if (!resp.ok) {
+      throw new BadRequestException('Unable to fetch Razorpay payment status');
+    }
+    const data = (await resp.json()) as {
+      items?: Array<{
+        id?: string;
+        status?: string;
+        amount?: number;
+        currency?: string;
+        error_description?: string | null;
+      }>;
+    };
+    const paymentList = data.items ?? [];
+    const captured = paymentList.find(
+      (p) =>
+        p.status === 'captured' &&
+        Number(p.amount) === existing.totalPaise &&
+        (!p.currency || p.currency.toUpperCase() === 'INR') &&
+        Boolean(p.id),
+    );
+
+    if (!captured || !captured.id) {
+      const failed = paymentList.find((p) => p.status === 'failed');
+      if (failed && existing.paymentStatus !== 'failed') {
+        await this.database.db
+          .update(orders)
+          .set({
+            paymentStatus: 'failed',
+            razorpayPaymentId: failed.id ?? existing.razorpayPaymentId,
+            timeline: [
+              ...(existing.timeline ?? []),
+              {
+                id: `tl_${crypto.randomUUID().slice(0, 8)}`,
+                status: 'payment_failed',
+                note: failed.error_description || 'Razorpay reported payment failure',
+                actorName: 'Razorpay Reconciliation',
+                createdAt: new Date().toISOString(),
+              },
+            ],
+            updatedAt: new Date(),
+          })
+          .where(eq(orders.id, orderId));
+      }
+      throw new BadRequestException('No captured Razorpay payment found for this order');
+    }
+
     await this.database.db
       .update(orders)
       .set({
         paymentStatus: 'paid',
         fulfillmentStatus:
           existing.fulfillmentStatus === 'awaiting_payment'
-            ? 'unfulfilled'
+            ? 'processing'
             : existing.fulfillmentStatus,
-        razorpayPaymentId:
-          body?.razorpayPaymentId?.trim() ||
-          existing.razorpayPaymentId ||
-          `pay_reconciled_${crypto.randomUUID().slice(0, 8)}`,
+        razorpayPaymentId: captured.id,
+        timeline: [
+          ...(existing.timeline ?? []),
+          {
+            id: `tl_${crypto.randomUUID().slice(0, 8)}`,
+            status: 'paid',
+            note: `Reconciled captured Razorpay payment (${captured.id})`,
+            actorName: 'Razorpay Reconciliation',
+            createdAt: new Date().toISOString(),
+          },
+        ],
         updatedAt: new Date(),
       })
       .where(eq(orders.id, orderId));
