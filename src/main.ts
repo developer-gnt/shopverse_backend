@@ -27,9 +27,6 @@ async function bootstrap() {
 
   // Enable frontend & admin dashboard communication (including Vercel preview/production URLs)
   app.enableCors({
-<<<<<<< HEAD
-    origin: ['https://shopverse-website-ko8lbpaaj-gnt4.vercel.app', 'http://localhost:3000', 'http://localhost:5000'],
-=======
     origin: (origin, callback) => {
       if (
         !origin ||
@@ -41,7 +38,6 @@ async function bootstrap() {
       }
       callback(new Error(`CORS blocked for origin: ${origin}`), false);
     },
->>>>>>> a74fd713933adc9805de1a14c001a461817b7f5f
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
