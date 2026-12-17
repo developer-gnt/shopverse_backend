@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { desc, eq } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service.js';
+import { asString } from '../common/string.util.js';
 import {
   categories,
   productReviews,
@@ -123,7 +124,7 @@ export class AdminCatalogService {
   }
 
   async createProduct(input: Record<string, unknown>) {
-    const title = String(input.title ?? '').trim();
+    const title = asString(input.title).trim();
     if (!title) throw new BadRequestException('title is required');
 
     const allCats = await this.database.db.select().from(categories);
@@ -160,12 +161,12 @@ export class AdminCatalogService {
         id,
         slug,
         title,
-        subtitle: String(input.subtitle ?? 'ShopVerse Curated Essential'),
-        categoryId: cat?.id ?? String(input.categoryId ?? ''),
-        categorySlug: cat?.slug ?? String(input.categorySlug ?? 'electronics'),
+        subtitle: asString(input.subtitle, 'ShopVerse Curated Essential'),
+        categoryId: cat?.id ?? asString(input.categoryId),
+        categorySlug: cat?.slug ?? asString(input.categorySlug, 'electronics'),
         categoryName: cat?.name ?? 'General',
-        subcategory: String(input.subcategory ?? (cat?.parentId ? cat.name : 'General')),
-        brand: String(input.brand ?? 'ShopVerse'),
+        subcategory: asString(input.subcategory, cat?.parentId ? cat.name : 'General'),
+        brand: asString(input.brand, 'ShopVerse'),
         pricePaise,
         mrpPaise,
         gstRatePct: Number(input.gstRatePct ?? 18),
@@ -182,8 +183,8 @@ export class AdminCatalogService {
         images,
         visualType: images[0] ? 'image' : 'more-grid',
         features: Array.isArray(input.features) ? (input.features as string[]) : [],
-        description: String(input.description ?? title),
-        variants: [{ id: 'v1', name: String(firstVar?.color ?? 'Standard'), colorHex: '#222A27' }],
+        description: asString(input.description, title),
+        variants: [{ id: 'v1', name: asString(firstVar?.color, 'Standard'), colorHex: '#222A27' }],
         specs: [],
       })
       .returning();
@@ -193,12 +194,12 @@ export class AdminCatalogService {
         inputVariants.map((v, idx) => ({
           id: `var_${crypto.randomUUID().slice(0, 8)}`,
           productId: created.id,
-          sku: String(v.sku ?? `${slug.toUpperCase().slice(0, 8)}-${idx + 1}`),
-          supplierSku: String(v.supplierSku ?? ''),
-          supplierId: String(v.supplierId ?? ''),
-          supplierName: String(v.supplierName ?? created.brand),
-          size: String(v.size ?? 'Standard'),
-          color: String(v.color ?? 'Default'),
+          sku: asString(v.sku, `${slug.toUpperCase().slice(0, 8)}-${idx + 1}`),
+          supplierSku: asString(v.supplierSku),
+          supplierId: asString(v.supplierId),
+          supplierName: asString(v.supplierName, created.brand),
+          size: asString(v.size, 'Standard'),
+          color: asString(v.color, 'Default'),
           mrpPaise: Number(v.mrpPaise ?? mrpPaise),
           sellingPricePaise: Number(v.sellingPricePaise ?? pricePaise),
           supplierCostPaise: Number(v.supplierCostPaise ?? Math.round(pricePaise * 0.65)),
@@ -206,7 +207,7 @@ export class AdminCatalogService {
           stockQuantity: Number(v.stockQuantity ?? 25),
           minStockThreshold: Number(v.minStockThreshold ?? 5),
           lastStockQuantity: Number(v.stockQuantity ?? 25),
-          imageUrl: String(v.imageUrl ?? images[0] ?? ''),
+          imageUrl: asString(v.imageUrl, images[0] ?? ''),
         })),
       );
     }
@@ -376,9 +377,9 @@ export class AdminCatalogService {
   }
 
   async createCategory(input: Record<string, unknown>) {
-    const name = String(input.name ?? '').trim();
-    const slug = String(input.slug ?? name.toLowerCase().replace(/[^a-z0-9]+/g, '-')).trim();
-    const descriptor = String(input.description ?? input.descriptor ?? name).trim();
+    const name = asString(input.name).trim();
+    const slug = asString(input.slug, name.toLowerCase().replace(/[^a-z0-9]+/g, '-')).trim();
+    const descriptor = asString(input.description ?? input.descriptor, name).trim();
     if (!name || !slug) throw new BadRequestException('name and slug are required');
 
     const [existing] = await this.database.db
@@ -585,7 +586,7 @@ export class AdminCatalogService {
         previousQuantity: existing.stockQuantity,
         delta,
         updatedQuantity: nextQty,
-        reason: String(patch.reason ?? 'Inventory update'),
+        reason: asString(patch.reason, 'Inventory update'),
       });
     }
 
@@ -723,7 +724,7 @@ export class AdminCatalogService {
   }
 
   async createPromotion(input: Record<string, unknown>) {
-    const code = String(input.code ?? '').trim().toUpperCase();
+    const code = asString(input.code).trim().toUpperCase();
     if (!code) throw new BadRequestException('code is required');
     const [existing] = await this.database.db
       .select({ id: promoCodes.id })
@@ -732,15 +733,15 @@ export class AdminCatalogService {
       .limit(1);
     if (existing) throw new ConflictException('Promo code already exists');
 
-    const rawType = String(input.discountType ?? 'percent');
+    const rawType = asString(input.discountType, 'percent');
     const [created] = await this.database.db
       .insert(promoCodes)
       .values({
         id: `promo-${crypto.randomUUID().slice(0, 8)}`,
-        name: String(input.name ?? code),
+        name: asString(input.name, code),
         code,
-        type: String(input.type ?? 'coupon'),
-        description: String(input.description ?? ''),
+        type: asString(input.type, 'coupon'),
+        description: asString(input.description),
         discountType: rawType === 'percentage' || rawType === 'percent' ? 'percent' : 'flat',
         discountValue: Number(input.discountValue ?? 10),
         minOrderPaise: Number(input.minOrderPaise ?? 0),

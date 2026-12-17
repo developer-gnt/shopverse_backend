@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
+import { asString } from '../common/string.util.js';
 import {
   abandonedCarts,
   courierPartners,
@@ -142,13 +143,13 @@ export class AdminSeedService implements OnModuleInit {
               .values({
                 id: String(s.id),
                 name: String(s.name),
-                contactName: String(s.contactName ?? ''),
+                contactName: asString(s.contactName),
                 email: String(s.email),
                 phone: String(s.phone),
-                city: String(s.city ?? 'Mumbai'),
-                category: String(s.categoryName ?? 'General'),
-                dispatchMode: String(s.dispatchMode ?? 'manual'),
-                tier: String(s.tier ?? 'Standard'),
+                city: asString(s.city, 'Mumbai'),
+                category: asString(s.categoryName, 'General'),
+                dispatchMode: asString(s.dispatchMode, 'manual'),
+                tier: asString(s.tier, 'Standard'),
                 commissionPct: Number(s.commissionPct ?? 10),
                 leadTimeDays: Number(s.leadTimeDays ?? 3),
                 isActive: s.isActive !== false,
@@ -168,13 +169,13 @@ export class AdminSeedService implements OnModuleInit {
                 .values({
                   id: String(r.id),
                   requestNumber: String(r.requestNumber ?? r.id),
-                  orderId: String(r.orderId ?? ''),
-                  orderNumber: String(r.orderNumber ?? ''),
-                  customerName: String(r.customerName ?? 'Customer'),
-                  productTitle: String(r.productTitle ?? 'Product'),
-                  reason: String(r.reason ?? 'Return'),
-                  requestType: String(r.requestType ?? 'return'),
-                  status: String(r.status ?? 'requested'),
+                  orderId: asString(r.orderId),
+                  orderNumber: asString(r.orderNumber),
+                  customerName: asString(r.customerName, 'Customer'),
+                  productTitle: asString(r.productTitle, 'Product'),
+                  reason: asString(r.reason, 'Return'),
+                  requestType: asString(r.requestType, 'return'),
+                  status: asString(r.status, 'requested'),
                   refundAmountPaise: Number(r.amountPaise ?? 0),
                 })
                 .onConflictDoNothing();
@@ -193,12 +194,12 @@ export class AdminSeedService implements OnModuleInit {
                 .values({
                   id: String(c.id),
                   sessionId: String(c.sessionId ?? c.id),
-                  customerName: String(c.customerName ?? 'Guest'),
-                  customerEmail: String(c.customerEmail ?? 'guest@example.com'),
-                  customerPhone: String(c.customerPhone ?? ''),
-                  customerType: String(c.customerType ?? 'guest'),
+                  customerName: asString(c.customerName, 'Guest'),
+                  customerEmail: asString(c.customerEmail, 'guest@example.com'),
+                  customerPhone: asString(c.customerPhone),
+                  customerType: asString(c.customerType, 'guest'),
                   recoveryToken: String(c.recoveryToken ?? c.id),
-                  status: String(c.status ?? 'abandoned'),
+                  status: asString(c.status, 'abandoned'),
                   items: (c.items as Array<Record<string, unknown>>) ?? [],
                   totalPaise: Number(c.totalPaise ?? 0),
                   subtotalPaise: Number(c.subtotalPaise ?? 0),
@@ -220,10 +221,10 @@ export class AdminSeedService implements OnModuleInit {
                 .values({
                   id: String(rep.id),
                   name: String(rep.name),
-                  type: String(rep.type ?? 'sales'),
-                  dateRangeLabel: String(rep.dateRangeLabel ?? 'Last 30 days'),
-                  rangeKey: String(rep.rangeKey ?? '30d'),
-                  status: String(rep.status ?? 'Completed'),
+                  type: asString(rep.type, 'sales'),
+                  dateRangeLabel: asString(rep.dateRangeLabel, 'Last 30 days'),
+                  rangeKey: asString(rep.rangeKey, '30d'),
+                  status: asString(rep.status, 'Completed'),
                 })
                 .onConflictDoNothing();
             }

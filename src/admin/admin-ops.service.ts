@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { desc, eq, inArray } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service.js';
+import { asString } from '../common/string.util.js';
 import {
   abandonedCarts,
   courierPartners,
@@ -141,10 +142,10 @@ export class AdminOpsService {
         id: orderId,
         orderNumber,
         userId: typeof input.customerId === 'string' ? input.customerId : null,
-        customerName: String(input.customerName ?? 'Manual Customer'),
+        customerName: asString(input.customerName, 'Manual Customer'),
         customerEmail: typeof input.customerEmail === 'string' ? input.customerEmail : null,
         shippingAddress: (input.shippingAddress as Record<string, unknown>) ?? {
-          recipientName: String(input.customerName ?? 'Manual Customer'),
+          recipientName: asString(input.customerName, 'Manual Customer'),
           phone: '9999999999',
           line1: 'Manual Order',
           city: 'Bengaluru',
@@ -153,8 +154,8 @@ export class AdminOpsService {
           country: 'India',
         },
         paymentMethod: 'upi',
-        paymentStatus: String(input.paymentStatus ?? 'paid'),
-        fulfillmentStatus: String(input.fulfillmentStatus ?? 'unfulfilled'),
+        paymentStatus: asString(input.paymentStatus, 'paid'),
+        fulfillmentStatus: asString(input.fulfillmentStatus, 'unfulfilled'),
         razorpayOrderId: `order_manual_${crypto.randomUUID().slice(0, 10)}`,
         subtotalPaise,
         shippingPaise,
@@ -173,7 +174,7 @@ export class AdminOpsService {
       .limit(1);
     if (!existing) throw new NotFoundException('Order not found');
 
-    const nextStatus = String(patch.fulfillmentStatus ?? existing.fulfillmentStatus);
+    const nextStatus = asString(patch.fulfillmentStatus, existing.fulfillmentStatus);
     if (
       existing.paymentStatus !== 'paid' &&
       ['sent_to_supplier', 'shipped', 'delivered'].includes(nextStatus)
@@ -186,7 +187,7 @@ export class AdminOpsService {
       {
         id: `tl_${crypto.randomUUID().slice(0, 8)}`,
         status: nextStatus,
-        note: String(patch.note ?? `Updated status to ${nextStatus}`),
+        note: asString(patch.note, `Updated status to ${nextStatus}`),
         actorName: 'Admin',
         createdAt: new Date().toISOString(),
       },
@@ -566,14 +567,14 @@ export class AdminOpsService {
       .insert(suppliers)
       .values({
         id: `sup_${crypto.randomUUID().slice(0, 8)}`,
-        name: String(input.name ?? 'Supplier'),
-        contactName: String(input.contactName ?? ''),
-        email: String(input.email ?? 'supplier@example.com'),
-        phone: String(input.phone ?? '+91 98000 00000'),
-        city: String(input.city ?? 'Mumbai'),
-        category: String(input.categoryName ?? input.category ?? 'General'),
-        dispatchMode: String(input.dispatchMode ?? 'manual'),
-        tier: String(input.tier ?? 'Standard'),
+        name: asString(input.name, 'Supplier'),
+        contactName: asString(input.contactName),
+        email: asString(input.email, 'supplier@example.com'),
+        phone: asString(input.phone, '+91 98000 00000'),
+        city: asString(input.city, 'Mumbai'),
+        category: asString(input.categoryName ?? input.category, 'General'),
+        dispatchMode: asString(input.dispatchMode, 'manual'),
+        tier: asString(input.tier, 'Standard'),
         commissionPct: Number(input.commissionPct ?? 10),
         leadTimeDays: Number(input.leadTimeDays ?? 3),
         isActive: input.isActive !== false,
@@ -719,16 +720,16 @@ export class AdminOpsService {
       .values({
         id: `ret_${crypto.randomUUID().slice(0, 8)}`,
         requestNumber: `RET-${Math.floor(1000 + Math.random() * 9000)}`,
-        orderId: String(input.orderId ?? ''),
-        orderNumber: String(input.orderNumber ?? ''),
+        orderId: asString(input.orderId),
+        orderNumber: asString(input.orderNumber),
         customerId: typeof input.customerId === 'string' ? input.customerId : null,
-        customerName: String(input.customerName ?? 'Customer'),
+        customerName: asString(input.customerName, 'Customer'),
         customerPhone: typeof input.customerPhone === 'string' ? input.customerPhone : '',
         productId: typeof input.productId === 'string' ? input.productId : null,
         productTitle: typeof input.productTitle === 'string' ? input.productTitle : 'Product',
-        reason: String(input.reason ?? 'Defective item'),
-        requestType: String(input.requestType ?? 'return'),
-        status: String(input.status ?? 'requested'),
+        reason: asString(input.reason, 'Defective item'),
+        requestType: asString(input.requestType, 'return'),
+        status: asString(input.status, 'requested'),
         refundAmountPaise: Number(input.amountPaise ?? input.refundAmountPaise ?? 0),
         notes: typeof input.notes === 'string' ? input.notes : null,
       })
@@ -784,20 +785,20 @@ export class AdminOpsService {
       .insert(shippingZones)
       .values({
         id: `zone_${crypto.randomUUID().slice(0, 8)}`,
-        name: String(input.name ?? 'Zone'),
-        zoneType: String(input.zoneType ?? 'domestic'),
+        name: asString(input.name, 'Zone'),
+        zoneType: asString(input.zoneType, 'domestic'),
         regions: Array.isArray(input.regions) ? (input.regions as string[]) : [],
         pincodePrefixes: Array.isArray(input.pincodePrefixes)
           ? (input.pincodePrefixes as string[])
           : [],
-        rateType: String(input.rateType ?? 'flat'),
+        rateType: asString(input.rateType, 'flat'),
         flatRatePaise: Number(input.flatRatePaise ?? 7900),
         perKgRatePaise: Number(input.perKgRatePaise ?? 4000),
         freeShippingThresholdPaise:
           typeof input.freeShippingThresholdPaise === 'number'
             ? input.freeShippingThresholdPaise
             : null,
-        estimatedDays: String(input.estimatedDays ?? '3-5 business days'),
+        estimatedDays: asString(input.estimatedDays, '3-5 business days'),
         isActive: input.isActive !== false,
       })
       .returning();

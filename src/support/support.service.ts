@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { desc, eq } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service.js';
+import { asString } from '../common/string.util.js';
 import { activityLogs, complaints, courierPartners, shippingZones, storeSettings } from '../database/schema/index.js';
 
 @Injectable()
@@ -27,21 +28,19 @@ export class SupportService {
       policySummary?: string;
     };
 
-    const storeName = String(data.storeName || 'ShopVerse');
-    const legalEntityName = String(data.legalEntityName || 'ShopVerse Retail Pvt. Ltd.');
-    const gstin = String(data.gstin || '');
-    const supportEmail = String(data.supportEmail || 'support@shopverse.store');
-    const supportPhone = String(data.supportPhone || '+91 80 4123 9900');
-    const businessAddress = String(
-      data.businessAddress || '14th Main, Indiranagar, Bengaluru, Karnataka 560038',
-    );
+    const storeName = asString(data.storeName) || 'ShopVerse';
+    const legalEntityName = asString(data.legalEntityName) || 'ShopVerse Retail Pvt. Ltd.';
+    const gstin = asString(data.gstin);
+    const supportEmail = asString(data.supportEmail) || 'support@shopverse.store';
+    const supportPhone = asString(data.supportPhone) || '+91 80 4123 9900';
+    const businessAddress =
+      asString(data.businessAddress) || '14th Main, Indiranagar, Bengaluru, Karnataka 560038';
     const returnWindowDays = Number(returnPolicy.returnWindowDays ?? 7);
     const autoApproveDamaged = returnPolicy.autoApproveDamaged !== false;
     const restockingFeePct = Number(returnPolicy.restockingFeePct ?? 0);
-    const returnSummary = String(
-      returnPolicy.policySummary ||
-      `${returnWindowDays}-day easy returns on unused items in original packaging.`,
-    );
+    const returnSummary =
+      asString(returnPolicy.policySummary) ||
+      `${returnWindowDays}-day easy returns on unused items in original packaging.`;
 
     const activeZones = zones.filter((z) => z.isActive);
     const primaryZone = activeZones[0];
