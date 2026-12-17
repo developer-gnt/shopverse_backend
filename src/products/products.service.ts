@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { desc, eq } from 'drizzle-orm';
+import { desc, eq, or } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service.js';
-import { categories, productReviews, products } from '../database/schema/index.js';
+import { categories, productReviews, products, productVariants } from '../database/schema/index.js';
 
 export interface ProductQueryParams {
   category?: string;
@@ -32,13 +32,16 @@ export class ProductsService {
 
     const category = query.category?.trim();
     const allowedCategorySlugs = new Set<string>();
+    const allowedCategoryIds = new Set<string>();
     if (category) {
       allowedCategorySlugs.add(category);
-      const parentCat = allCategories.find((c) => c.slug === category);
-      if (parentCat) {
+      const matchedCat = allCategories.find((c) => c.slug === category);
+      if (matchedCat) {
+        allowedCategoryIds.add(matchedCat.id);
         for (const c of allCategories) {
-          if (c.parentId === parentCat.id) {
+          if (c.parentId === matchedCat.id) {
             allowedCategorySlugs.add(c.slug);
+            allowedCategoryIds.add(c.id);
           }
         }
       }
@@ -56,7 +59,13 @@ export class ProductsService {
 
     const filtered = all.filter((p) => {
       if (!p.isActive || p.isArchived) return false;
-      if (category && !allowedCategorySlugs.has(p.categorySlug)) return false;
+      if (
+        category &&
+        !allowedCategorySlugs.has(p.categorySlug) &&
+        !(p.categoryId && allowedCategoryIds.has(p.categoryId))
+      ) {
+        return false;
+      }
       if (q) {
         const hay = `${p.title} ${p.subtitle} ${p.brand} ${p.categoryName} ${p.subcategory}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -64,7 +73,8 @@ export class ProductsService {
       if (
         subcategories.length > 0 &&
         !subcategories.includes(p.subcategory) &&
-        !subcategories.includes(p.categoryName)
+        !subcategories.includes(p.categoryName) &&
+        !subcategories.includes(p.categorySlug)
       ) {
         return false;
       }
@@ -119,21 +129,38 @@ export class ProductsService {
     const [product] = await this.database.db
       .select()
       .from(products)
-      .where(eq(products.slug, slug))
+      .where(or(eq(products.slug, slug), eq(products.id, slug)))
       .limit(1);
 
     if (!product || !product.isActive || product.isArchived) {
       throw new NotFoundException('Product not found');
     }
 
-    const reviews = await this.database.db
-      .select()
-      .from(productReviews)
-      .where(eq(productReviews.productId, product.id))
-      .orderBy(desc(productReviews.createdAt));
+    const [reviews, variantRows] = await Promise.all([
+      this.database.db
+        .select()
+        .from(productReviews)
+        .where(eq(productReviews.productId, product.id))
+        .orderBy(desc(productReviews.createdAt)),
+      this.database.db
+        .select()
+        .from(productVariants)
+        .where(eq(productVariants.productId, product.id)),
+    ]);
 
     return {
       ...product,
+      variantDetails: variantRows.map((v) => ({
+        id: v.id,
+        sku: v.sku,
+        color: v.color,
+        size: v.size,
+        mrpPaise: v.mrpPaise,
+        sellingPricePaise: v.sellingPricePaise,
+        isAvailable: v.isAvailable,
+        stockQuantity: v.stockQuantity,
+        imageUrl: v.imageUrl || null,
+      })),
       reviews: reviews
         .filter((r) => r.status === 'published')
         .map((r) => ({
